@@ -1,0 +1,124 @@
+openapi: 3.0.3
+info:
+  title: Client Portal API
+  version: 1.0.0
+  description: |
+    Cookie-session API. Login sets an httpOnly `token` cookie and a readable `csrf` cookie.
+    Every non-GET request after login must send the csrf cookie value in the `X-CSRF-Token` header.
+    Errors: `{ "error": string, "details"?: [{path, message}] }`.
+servers:
+  - url: http://localhost:3000
+security:
+  - cookieAuth: []
+components:
+  securitySchemes:
+    cookieAuth: { type: apiKey, in: cookie, name: token }
+    csrfHeader: { type: apiKey, in: header, name: X-CSRF-Token }
+  schemas:
+    Error:
+      type: object
+      properties: { error: { type: string }, details: { type: array, items: { type: object } } }
+    User:
+      type: object
+      properties: { id: {type: integer}, email: {type: string}, fullName: {type: string}, role: {type: string, enum: [customer, staff, admin]}, locale: {type: string}, companyId: {type: integer, nullable: true} }
+    Quote:
+      type: object
+      properties:
+        id: { type: integer }
+        title: { type: string }
+        description: { type: string }
+        quantity: { type: integer }
+        status: { type: string, enum: [requested, quoted, accepted, rejected, expired] }
+        priceCents: { type: integer, nullable: true }
+        currency: { type: string }
+        createdAt: { type: string }
+        updatedAt: { type: string }
+    QuoteCreate:
+      type: object
+      required: [title]
+      properties: { title: {type: string, minLength: 3, maxLength: 150}, description: {type: string, maxLength: 5000}, quantity: {type: integer, minimum: 1, maximum: 100000} }
+  responses:
+    Unauthorized: { description: Not authenticated, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+    Forbidden: { description: Role or CSRF check failed, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+    NotFound: { description: Not found (also returned for other tenants' resources), content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+    Invalid: { description: Validation failed, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+paths:
+  /healthz:
+    get: { security: [], summary: Liveness and DB check, responses: { '200': { description: ok } } }
+  /api/config:
+    get: { security: [], summary: Public branding config, responses: { '200': { description: "{brandName}" } } }
+  /api/auth/register:
+    post:
+      security: []
+      summary: Request an account (status pending until an admin approves)
+      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [email, password, fullName, companyName], properties: { email: {type: string, format: email}, password: {type: string, minLength: 10}, fullName: {type: string}, companyName: {type: string}, vatNumber: {type: string}, locale: {type: string} } } } } }
+      responses: { '202': { description: Accepted (same response if email exists) }, '400': { $ref: '#/components/responses/Invalid' }, '429': { description: Rate limited } }
+  /api/auth/login:
+    post:
+      security: []
+      summary: Log in; sets cookies
+      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [email, password], properties: { email: {type: string}, password: {type: string} } } } } }
+      responses:
+        '200': { description: "{user, csrfToken}" }
+        '401': { description: Invalid credentials }
+        '403': { description: Pending or disabled }
+        '429': { description: Locked or rate limited }
+  /api/auth/logout: { post: { security: [{ cookieAuth: [], csrfHeader: [] }], summary: Log out, responses: { '204': { description: ok } } } }
+  /api/auth/me: { get: { summary: Current user, responses: { '200': { description: "{user}" }, '401': { $ref: '#/components/responses/Unauthorized' } } } }
+  /api/auth/forgot: { post: { security: [], summary: Send reset token (always 202), responses: { '202': { description: ok } } } }
+  /api/auth/reset: { post: { security: [], summary: Set new password with token, responses: { '204': { description: ok }, '400': { $ref: '#/components/responses/Invalid' } } } }
+  /api/dashboard: { get: { summary: Counters and recent orders for the caller's scope, responses: { '200': { description: ok } } } }
+  /api/quotes:
+    get: { summary: List quotes (own company; staff see all), responses: { '200': { description: array of Quote, content: { application/json: { schema: { type: array, items: { $ref: '#/components/schemas/Quote' } } } } } } }
+    post:
+      security: [{ cookieAuth: [], csrfHeader: [] }]
+      summary: Request a quote
+      requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/QuoteCreate' } } } }
+      responses: { '201': { description: created, content: { application/json: { schema: { $ref: '#/components/schemas/Quote' } } } }, '400': { $ref: '#/components/responses/Invalid' } }
+  /api/quotes/{id}:
+    parameters: [{ name: id, in: path, required: true, schema: { type: integer } }]
+    get: { summary: Quote with file list, responses: { '200': { description: ok }, '404': { $ref: '#/components/responses/NotFound' } } }
+  /api/quotes/{id}/price:
+    parameters: [{ name: id, in: path, required: true, schema: { type: integer } }]
+    put: { security: [{ cookieAuth: [], csrfHeader: [] }], summary: "Staff: set price, status becomes quoted", requestBody: { required: true, content: { application/json: { schema: { type: object, required: [priceCents], properties: { priceCents: { type: integer, minimum: 0 } } } } } }, responses: { '200': { description: ok }, '403': { $ref: '#/components/responses/Forbidden' }, '409': { description: Wrong status } } }
+  /api/quotes/{id}/accept:
+    parameters: [{ name: id, in: path, required: true, schema: { type: integer } }]
+    post: { security: [{ cookieAuth: [], csrfHeader: [] }], summary: "Customer: accept; creates the order", responses: { '201': { description: "{orderId}" }, '409': { description: Not in quoted status } } }
+  /api/quotes/{id}/reject:
+    parameters: [{ name: id, in: path, required: true, schema: { type: integer } }]
+    post: { security: [{ cookieAuth: [], csrfHeader: [] }], summary: "Customer: reject", responses: { '204': { description: ok }, '409': { description: Not in quoted status } } }
+  /api/quotes/{id}/files:
+    parameters: [{ name: id, in: path, required: true, schema: { type: integer } }]
+    post:
+      security: [{ cookieAuth: [], csrfHeader: [] }]
+      summary: Upload one PDF, DXF or SVG (max 20 MB)
+      requestBody: { required: true, content: { multipart/form-data: { schema: { type: object, properties: { file: { type: string, format: binary } } } } } }
+      responses: { '201': { description: stored }, '400': { description: Type not allowed or content mismatch }, '413': { description: Too large } }
+  /api/files/{id}:
+    parameters: [{ name: id, in: path, required: true, schema: { type: integer } }]
+    get: { summary: Download as attachment (never rendered inline), responses: { '200': { description: file }, '404': { $ref: '#/components/responses/NotFound' } } }
+  /api/quotes/{id}/messages:
+    parameters: [{ name: id, in: path, required: true, schema: { type: integer } }]
+    get: { summary: "Messages; poll with ?after=<lastId>", parameters: [{ name: after, in: query, schema: { type: integer } }], responses: { '200': { description: array } } }
+    post: { security: [{ cookieAuth: [], csrfHeader: [] }], summary: Post a message, requestBody: { required: true, content: { application/json: { schema: { type: object, required: [body], properties: { body: { type: string, maxLength: 4000 } } } } } }, responses: { '201': { description: "{id}" } } }
+  /api/orders: { get: { summary: List orders, responses: { '200': { description: array } } } }
+  /api/orders/{id}:
+    parameters: [{ name: id, in: path, required: true, schema: { type: integer } }]
+    get: { summary: Order with stage list and event timeline, responses: { '200': { description: ok }, '404': { $ref: '#/components/responses/NotFound' } } }
+  /api/orders/{id}/stage:
+    parameters: [{ name: id, in: path, required: true, schema: { type: integer } }]
+    put: { security: [{ cookieAuth: [], csrfHeader: [] }], summary: "Staff: advance stage (forward only)", requestBody: { required: true, content: { application/json: { schema: { type: object, required: [stage], properties: { stage: { type: string, enum: [received, design, production, finishing, shipped, delivered] }, note: { type: string } } } } } }, responses: { '204': { description: ok }, '409': { description: Cannot move backwards } } }
+  /api/orders/{id}/invoice:
+    parameters: [{ name: id, in: path, required: true, schema: { type: integer } }]
+    post: { security: [{ cookieAuth: [], csrfHeader: [] }], summary: "Staff: create the invoice from the accepted price", responses: { '201': { description: "{id}" }, '409': { description: Already invoiced } } }
+  /api/invoices: { get: { summary: List invoices, responses: { '200': { description: array } } } }
+  /api/invoices/{id}/status:
+    parameters: [{ name: id, in: path, required: true, schema: { type: integer } }]
+    put: { security: [{ cookieAuth: [], csrfHeader: [] }], summary: "Staff: mark open invoice paid or void", requestBody: { required: true, content: { application/json: { schema: { type: object, required: [status], properties: { status: { type: string, enum: [paid, void] } } } } } }, responses: { '204': { description: ok }, '409': { description: Not open } } }
+  /api/admin/users: { get: { summary: "Admin: users by status (default pending)", parameters: [{ name: status, in: query, schema: { type: string, enum: [pending, active, disabled] } }], responses: { '200': { description: array } } } }
+  /api/admin/users/{id}/approve:
+    parameters: [{ name: id, in: path, required: true, schema: { type: integer } }]
+    post: { security: [{ cookieAuth: [], csrfHeader: [] }], summary: "Admin: activate account", responses: { '204': { description: ok } } }
+  /api/admin/users/{id}/disable:
+    parameters: [{ name: id, in: path, required: true, schema: { type: integer } }]
+    post: { security: [{ cookieAuth: [], csrfHeader: [] }], summary: "Admin: disable account", responses: { '204': { description: ok } } }

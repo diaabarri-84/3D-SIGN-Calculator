@@ -1,0 +1,16 @@
+services:
+  portal:
+    build: .
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      NODE_ENV: production
+      COOKIE_SECURE: "true"   # requires HTTPS at the reverse proxy
+      DATABASE_FILE: /app/data/portal.db
+      UPLOAD_DIR: /app/data/uploads
+    volumes:
+      - portal-data:/app/data
+    ports:
+      - "127.0.0.1:3000:3000"  # expose only to the local reverse proxy (Caddy/nginx) that terminates TLS
+volumes:
+  portal-data:

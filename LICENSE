@@ -1,0 +1,20 @@
+Proprietary Software Licence and Assignment of Rights
+
+Copyright (c) 2026 [LEGAL ENTITY NAME OF THE COMMISSIONING PARTY]. All rights reserved.
+
+1. Ownership. All copyright and other intellectual property rights in the source code, documentation
+   and original assets of this project ("the Software") belong exclusively to
+   [LEGAL ENTITY NAME] ("the Owner"). The developer assigns these rights to the Owner upon full
+   payment of the agreed fee. This file is a template and does not replace a signed contract; have a
+   lawyer confirm the assignment wording for your jurisdiction.
+
+2. Use. The Owner may use, modify, host, and sublicense the Software without restriction.
+
+3. Third-party components. The Software depends on open-source packages listed in package.json,
+   each governed by its own licence (MIT, ISC, BSD). Those licences continue to apply to those packages.
+
+4. No third-party material. The developer warrants that the Software contains no code, branding,
+   text or images copied from another company's product.
+
+5. Warranty. The Software is delivered "as is"; any warranty or support terms are set only in the
+   separate services contract.
