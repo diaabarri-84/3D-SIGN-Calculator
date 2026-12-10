@@ -791,19 +791,103 @@
   }
 
   async function pricingView() {
-    const cfg = await api('GET', '/api/calculator/config');
-    const area = h('textarea', { rows: 28, class: 'code', spellcheck: 'false' });
-    area.value = JSON.stringify(cfg, null, 2);
+    let cfg = await api('GET', '/api/calculator/config');
+    let advanced = false;
+    const out = h('div', {});
     const msg = h('p', { class: 'msg' });
-    shell('pricing', h('div', { class: 'card' }, h('h2', {}, t('pricingSettings')), h('p', { class: 'muted' }, t('settingsHelp')),
-      area, h('p', { class: 'err', role: 'alert' }), msg,
-      h('button', { onclick: withErr(async () => {
-        msg.textContent = '';
-        let body;
-        try { body = JSON.parse(area.value); } catch { throw new Error('Invalid JSON'); }
-        await api('PUT', '/api/calculator/config', body);
-        msg.textContent = t('saved');
-      }) }, t('saveSettings'))));
+
+    // Money is stored in minor units (öre/cents); the form shows and accepts whole currency units.
+    const numIn = (obj, key, money) => {
+      const i = h('input', { type: 'number', step: 'any', min: 0, value: money ? obj[key] / 100 : obj[key] });
+      i.addEventListener('input', () => { const v = Number(i.value); obj[key] = i.value === '' ? 0 : (money ? Math.round(v * 100) : v); });
+      return i;
+    };
+    const txtIn = (obj, key, max) => { const i = h('input', { maxlength: max || 60, value: obj[key] }); i.addEventListener('input', () => { obj[key] = i.value; }); return i; };
+    const colIn = (obj, key) => { const i = h('input', { type: 'color', value: obj[key] || '#cccccc' }); i.addEventListener('input', () => { obj[key] = i.value; }); return i; };
+    const chk = (obj, key, label) => { const c = h('input', { type: 'checkbox', checked: !!obj[key] }); c.addEventListener('change', () => { obj[key] = c.checked; }); return h('label', { class: 'check' }, c, ' ', label); };
+    const grid = (...kids) => h('div', { class: 'grid2' }, ...kids);
+    const f = (label, el) => h('div', {}, h('label', {}, label), el);
+    const card = (title, ...kids) => h('div', { class: 'card' }, h('h3', {}, title), ...kids);
+
+    // Editable list for the keyed maps (materials, light colours, mounting options).
+    const mapTable = (map, prefix, cols) => {
+      const body = h('tbody', {});
+      const draw = () => {
+        body.replaceChildren(...Object.entries(map).map(([key, row]) => h('tr', {},
+          ...cols.map((c) => h('td', {}, c.make(row))),
+          h('td', {}, h('button', { type: 'button', class: 'danger', title: t('delete'), onclick: () => { delete map[key]; draw(); } }, '×')))));
+      };
+      draw();
+      return h('div', { class: 'tablewrap' },
+        h('table', {}, h('thead', {}, h('tr', {}, ...cols.map((c) => h('th', {}, c.label)), h('th', {}))), body),
+        h('button', { type: 'button', class: 'secondary', onclick: () => {
+          const key = `${prefix}_${Date.now().toString(36)}`;
+          map[key] = Object.fromEntries(cols.flatMap((c) => c.init));
+          draw();
+        } }, '+ ' + t('ps_add')));
+    };
+
+    function form() {
+      return h('div', {},
+        card(t('ps_general'), grid(
+          f(t('ps_currency'), txtIn(cfg, 'currency', 3)), f(t('ps_vat'), numIn(cfg, 'vatPercent')), f(t('ps_margin'), numIn(cfg, 'marginPercent')),
+          f(`${t('ps_minOrder')} (${cfg.currency})`, numIn(cfg, 'minimumOrderCents', true)), f(t('ps_waste'), numIn(cfg, 'wasteFactor'))),
+        chk(cfg, 'customersSeeEstimate', t('ps_showPrices')), chk(cfg, 'instantQuotes', t('ps_instant'))),
+        card(t('ps_materials'), mapTable(cfg.materials, 'mat', [
+          { label: t('ps_label'), make: (r) => txtIn(r, 'label'), init: [['label', 'New material']] },
+          { label: `${t('ps_pricePerM2')} (${cfg.currency})`, make: (r) => numIn(r, 'costPerM2Cents', true), init: [['costPerM2Cents', 50000]] },
+          { label: t('ps_thickness'), make: (r) => numIn(r, 'thicknessMm'), init: [['thicknessMm', 3]] },
+          { label: t('ps_density'), make: (r) => numIn(r, 'densityKgM3'), init: [['densityKgM3', 1200]] },
+          { label: t('ps_colour'), make: (r) => colIn(r, 'color'), init: [['color', '#f4f4f4']] }])),
+        card(t('ps_lights'), mapTable(cfg.lightColors, 'light', [
+          { label: t('ps_label'), make: (r) => txtIn(r, 'label'), init: [['label', 'New colour']] },
+          { label: t('ps_colour'), make: (r) => colIn(r, 'color'), init: [['color', '#ffffff']] },
+          { label: `${t('ps_extraModule')} (${cfg.currency})`, make: (r) => numIn(r, 'extraPerModuleCents', true), init: [['extraPerModuleCents', 0]] }])),
+        card(t('ps_mounting'), mapTable(cfg.mountingOptions, 'mount', [
+          { label: t('ps_label'), make: (r) => txtIn(r, 'label'), init: [['label', 'New option']] },
+          { label: `${t('ps_perLetter')} (${cfg.currency})`, make: (r) => numIn(r, 'perLetterCents', true), init: [['perLetterCents', 0]] },
+          { label: `${t('ps_perBox')} (${cfg.currency})`, make: (r) => numIn(r, 'perLightboxCents', true), init: [['perLightboxCents', 0]] }])),
+        card(t('ps_labor'), grid(
+          f(`${t('ps_rate')} (${cfg.currency})`, numIn(cfg.labor, 'ratePerHourCents', true)), f(t('ps_letterBase'), numIn(cfg.labor, 'letterBaseHours')),
+          f(t('ps_per10'), numIn(cfg.labor, 'letterHoursPer10cm')), f(t('ps_boxBase'), numIn(cfg.labor, 'lightboxBaseHours')), f(t('ps_boxPerM2'), numIn(cfg.labor, 'lightboxHoursPerM2')))),
+        card(t('ps_led'), grid(
+          f(t('ps_spacing'), numIn(cfg.led, 'spacingCm')), f(`${t('ps_module')} (${cfg.currency})`, numIn(cfg.led, 'moduleCostCents', true)), f(t('ps_watts'), numIn(cfg.led, 'wattsPerModule')),
+          f(`${t('ps_psu')} (${cfg.currency})`, numIn(cfg.led, 'psuCostPerWattCents', true)), f(t('ps_psuReserve'), numIn(cfg.led, 'psuReserve')),
+          f(`${t('ps_strip')} (${cfg.currency})`, numIn(cfg.led, 'lightboxStripCostPerM2Cents', true)), f(t('ps_boxWatts'), numIn(cfg.led, 'lightboxWattsPerM2')))),
+        card(t('ps_other'), grid(
+          f(`${t('ps_back')} (${cfg.currency})`, numIn(cfg, 'backCostPerM2Cents', true)), f(`${t('ps_paint')} (${cfg.currency})`, numIn(cfg, 'paintCostPerM2Cents', true)),
+          f(`${t('ps_instLetter')} (${cfg.currency})`, numIn(cfg.installation, 'perLetterCents', true)), f(`${t('ps_instBox')} (${cfg.currency})`, numIn(cfg.installation, 'lightboxCents', true)),
+          f(`${t('ps_frame')} (${cfg.currency})`, numIn(cfg.lightbox, 'frameCostPerMeterCents', true)), f(`${t('ps_print')} (${cfg.currency})`, numIn(cfg.lightbox, 'printCostPerM2Cents', true)))),
+        card(t('ps_geometry'), h('p', { class: 'muted' }, t('ps_geometryHelp')), grid(
+          f(t('ps_widthF'), numIn(cfg.geometry, 'widthFactor')), f(t('ps_fillF'), numIn(cfg.geometry, 'fillFactor')), f(t('ps_perimF'), numIn(cfg.geometry, 'perimeterFactor')))));
+    }
+
+    function jsonView() {
+      const area = h('textarea', { rows: 28, class: 'code', spellcheck: 'false' });
+      area.value = JSON.stringify(cfg, null, 2);
+      return h('div', { class: 'card' }, h('p', { class: 'muted' }, t('settingsHelp')), area,
+        h('button', { type: 'button', class: 'secondary', onclick: withErr(async () => {
+          try { cfg = JSON.parse(area.value); } catch { throw new Error('Invalid JSON'); }
+          advanced = false; render();
+        }) }, t('ps_applyJson')));
+    }
+
+    function render() {
+      out.replaceChildren(
+        h('div', { class: 'row' }, h('h2', {}, t('pricingSettings')),
+          h('button', { type: 'button', class: 'secondary', onclick: () => { advanced = !advanced; render(); } }, advanced ? t('ps_form') : t('ps_advanced'))),
+        h('p', { class: 'muted' }, t('ps_help')),
+        advanced ? jsonView() : form(),
+        h('p', { class: 'err', role: 'alert' }), msg,
+        h('button', { type: 'button', onclick: withErr(async () => {
+          msg.textContent = '';
+          cfg.currency = String(cfg.currency || '').toUpperCase();
+          await api('PUT', '/api/calculator/config', cfg);
+          msg.textContent = t('saved');
+        }) }, t('saveSettings')));
+    }
+    render();
+    shell('pricing', out);
   }
 
   // ---------- Router ----------

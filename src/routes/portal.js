@@ -153,6 +153,11 @@ module.exports = function portalRoutes({ db, cfg, audit }) {
   r.get('/calculator/config', requireAdmin, wrap((_req, res) => res.json(getPricingConfig())));
 
   r.put('/calculator/config', requireAdmin, validate(pricing.configSchema), wrap((req, res) => {
+    // Do not let an admin delete a material or light colour that an active profile still uses.
+    for (const p of db.prepare('SELECT name, face_material, side_material, default_light FROM profiles WHERE active = 1').all()) {
+      if (!req.body.materials[p.face_material] || !req.body.materials[p.side_material]) throw httpError(400, `Profile "${p.name}" uses a material you removed. Change or disable the profile first.`);
+      if (p.default_light && !req.body.lightColors[p.default_light]) throw httpError(400, `Profile "${p.name}" uses a light colour you removed. Change or disable the profile first.`);
+    }
     db.prepare("INSERT INTO settings (key, value, updated_at) VALUES ('pricing', ?, datetime('now')) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at")
       .run(JSON.stringify(req.body));
     audit(req, 'pricing.update', 'settings');

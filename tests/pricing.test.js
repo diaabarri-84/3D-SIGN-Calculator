@@ -220,3 +220,15 @@ test('quotes made from the calculator use the shop currency', async () => {
   assert.equal(q.body.currency, DEFAULT_CONFIG.currency);
   assert.equal(DEFAULT_CONFIG.currency, 'SEK');
 });
+
+test('pricing settings cannot remove a material that an active profile uses', async () => {
+  const ctx = setup();
+  const { admin } = await customer(ctx);
+  const cfg = (await admin.agent.get('/api/calculator/config').expect(200)).body;
+  const { aluminium_2, ...rest } = cfg.materials;
+  const res = await admin.agent.put('/api/calculator/config').set('X-CSRF-Token', admin.csrf).send({ ...cfg, materials: rest }).expect(400);
+  assert.match(res.body.error, /Profile/);
+  const { cool_white, ...lights } = cfg.lightColors;
+  await admin.agent.put('/api/calculator/config').set('X-CSRF-Token', admin.csrf).send({ ...cfg, lightColors: lights }).expect(400);
+  await admin.agent.put('/api/calculator/config').set('X-CSRF-Token', admin.csrf).send({ ...cfg, marginPercent: 55 }).expect(204);
+});
