@@ -7,7 +7,7 @@ const { z } = require('zod');
 const TYPES = ['led_letters', 'flat_letters', 'lightbox'];
 
 const DEFAULT_CONFIG = {
-  currency: 'EUR',
+  currency: 'SEK',
   vatPercent: 25,
   marginPercent: 40,          // sell price = cost x (1 + margin)
   minimumOrderCents: 15000,   // never sell below this (excl. VAT)

@@ -212,3 +212,11 @@ test('uploaded shape replaces average geometry; inconsistent shapes are rejected
   assert.ok(e.weightKg > 0);
   assert.throws(() => estimate({ ...letters, shape: { ...shape, areaCm2: 999999 } }, DEFAULT_CONFIG));
 });
+
+test('quotes made from the calculator use the shop currency', async () => {
+  const ctx = setup();
+  const { cust } = await customer(ctx);
+  const q = await cust.agent.post('/api/quotes').set('X-CSRF-Token', cust.csrf).send({ title: 'Currency check', calc: letters }).expect(201);
+  assert.equal(q.body.currency, DEFAULT_CONFIG.currency);
+  assert.equal(DEFAULT_CONFIG.currency, 'SEK');
+});

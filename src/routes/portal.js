@@ -176,8 +176,8 @@ module.exports = function portalRoutes({ db, cfg, audit }) {
       // Instant quote: the customer already saw this price, so it can be accepted straight away. Staff may still revise it.
       if (effectiveConfig(req.user.company_id).instantQuotes && effectiveConfig(req.user.company_id).customersSeeEstimate) instantPrice = e.sellCents;
     }
-    const id = db.prepare('INSERT INTO quotes (company_id, created_by, title, description, quantity, calc_json, suggested_price_cents, price_cents, status) VALUES (?,?,?,?,?,?,?,?,?)')
-      .run(req.user.company_id, req.user.id, b.title, b.description, b.calc ? b.calc.quantity : b.quantity, calcJson, suggested, instantPrice, instantPrice === null ? 'requested' : 'quoted').lastInsertRowid;
+    const id = db.prepare('INSERT INTO quotes (company_id, created_by, title, description, quantity, calc_json, suggested_price_cents, price_cents, status, currency) VALUES (?,?,?,?,?,?,?,?,?,?)')
+      .run(req.user.company_id, req.user.id, b.title, b.description, b.calc ? b.calc.quantity : b.quantity, calcJson, suggested, instantPrice, instantPrice === null ? 'requested' : 'quoted', getPricingConfig().currency).lastInsertRowid;
     audit(req, 'quote.create', 'quote', Number(id));
     res.status(201).json(quoteDto(db.prepare('SELECT * FROM quotes WHERE id = ?').get(id), isStaff(req.user)));
   }));
