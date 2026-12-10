@@ -1,0 +1,35 @@
+﻿# Fly.io: run `fly launch --no-deploy --copy-config`, then follow docs/DEPLOYMENT.md
+app = "change-me-client-portal"
+primary_region = "arn"
+
+[build]
+
+[env]
+  NODE_ENV = "production"
+  PORT = "3000"
+  COOKIE_SECURE = "true"
+  DATABASE_FILE = "/app/data/portal.db"
+  UPLOAD_DIR = "/app/data/uploads"
+  BRAND_NAME = "Client Portal"
+
+[[mounts]]
+  source = "portal_data"
+  destination = "/app/data"
+
+[http_service]
+  internal_port = 3000
+  force_https = true
+  auto_stop_machines = "off"   # SQLite on one volume: keep exactly one always-on machine
+  auto_start_machines = true
+  min_machines_running = 1
+
+  [[http_service.checks]]
+    method = "GET"
+    path = "/healthz"
+    interval = "30s"
+    timeout = "3s"
+    grace_period = "10s"
+
+[[vm]]
+  size = "shared-cpu-1x"
+  memory = "512mb"

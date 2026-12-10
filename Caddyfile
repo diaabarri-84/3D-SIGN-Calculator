@@ -1,0 +1,6 @@
+﻿# Caddyfile for the docker-compose VPS setup: automatic HTTPS.
+# Replace portal.example.com with your domain (DNS A record pointing at the server).
+portal.example.com {
+	encode gzip
+	reverse_proxy 127.0.0.1:3000
+}
