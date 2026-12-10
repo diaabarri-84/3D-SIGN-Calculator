@@ -65,3 +65,18 @@ tr.total td { font-weight:700; border-top:2px solid var(--line); }
   .spec-sheet table { width:100%; margin:12px 0; } .spec-sheet th { text-align:start; width:40%; }
   .spec-sheet img { max-width:100%; border:1px solid #ccc; }
 }
+.ral-grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(52px,1fr)); gap:4px; margin:8px 0; max-height:260px; overflow:auto; }
+.ral { padding:6px 2px; font-size:12px; border:2px solid transparent; border-radius:6px; }
+.ral.on { border-color:#1e4fd8; outline:2px solid #fff; outline-offset:-4px; }
+.opt.small { padding:6px 10px; font-size:13px; }
+.opt.prof { display:flex; flex-direction:column; gap:4px; min-width:150px; }
+.chip { display:flex; gap:4px; }
+.todo { background:#fff4dc; color:#8a5a00; border:1px solid #f0cf8a; padding:2px 8px; font-size:13px; }
+.todo-box { background:#fff4dc; color:#8a5a00; border:1px solid #f0cf8a; border-radius:8px; padding:6px 10px; font-size:13px; }
+.wz-bar { display:flex; gap:10px; align-items:center; flex-wrap:wrap; padding:10px 14px; }
+.wz-head { flex-wrap:wrap; gap:8px; margin-bottom:8px; }
+.wz-head h2 { margin:0; }
+.wz-head input { max-width:220px; }
+.price-box { background:#f0f4ff; border-radius:10px; padding:10px 14px; margin-bottom:8px; }
+.price-box .big { font-size:26px; font-weight:700; }
+.grid2 { display:grid; grid-template-columns:repeat(auto-fit,minmax(200px,1fr)); gap:10px; margin-bottom:10px; }

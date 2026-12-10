@@ -146,3 +146,69 @@ test('estimate returns an approximate overall size', () => {
   assert.equal(e.approx.heightCm, 30);
   assert.ok(e.approx.widthCm > 0);
 });
+
+test('per-customer terms: discount, margin and VAT apply only to that customer', async () => {
+  const ctx = setup();
+  const { admin, cust } = await customer(ctx);
+  const base = await cust.agent.post('/api/calculator/estimate').set('X-CSRF-Token', cust.csrf).send(letters).expect(200);
+  const companies = (await admin.agent.get('/api/admin/companies').expect(200)).body;
+  await cust.agent.get('/api/admin/companies').expect(403);
+  await cust.agent.put(`/api/admin/companies/${companies[0].id}/pricing`).set('X-CSRF-Token', cust.csrf).send({ discountPercent: 50 }).expect(403);
+  await admin.agent.put(`/api/admin/companies/${companies[0].id}/pricing`).set('X-CSRF-Token', admin.csrf).send({ discountPercent: 20, vatPercent: 0 }).expect(204);
+  await admin.agent.put(`/api/admin/companies/${companies[0].id}/pricing`).set('X-CSRF-Token', admin.csrf).send({ discountPercent: 20, bogus: 1 }).expect(400);
+  const disc = await cust.agent.post('/api/calculator/estimate').set('X-CSRF-Token', cust.csrf).send(letters).expect(200);
+  assert.equal(disc.body.sellCents, Math.round(base.body.sellCents * 0.8));
+  assert.equal(disc.body.vatCents, 0);
+  // staff can price "as" the customer, and see the default without ?companyId
+  const asCust = await admin.agent.post(`/api/calculator/estimate?companyId=${companies[0].id}`).set('X-CSRF-Token', admin.csrf).send(letters).expect(200);
+  assert.equal(asCust.body.sellCents, disc.body.sellCents);
+  const dflt = await admin.agent.post('/api/calculator/estimate').set('X-CSRF-Token', admin.csrf).send(letters).expect(200);
+  assert.equal(dflt.body.sellCents, base.body.sellCents);
+});
+
+test('instant quote: calculator quote is priced at once and can be accepted; hidden prices disable it', async () => {
+  const ctx = setup();
+  const { admin, cust } = await customer(ctx);
+  const q = await cust.agent.post('/api/quotes').set('X-CSRF-Token', cust.csrf).send({ title: 'Instant sign', calc: letters }).expect(201);
+  assert.equal(q.body.status, 'quoted');
+  assert.ok(q.body.priceCents > 0);
+  await cust.agent.post(`/api/quotes/${q.body.id}/accept`).set('X-CSRF-Token', cust.csrf).expect(201);
+  const companies = (await admin.agent.get('/api/admin/companies')).body;
+  await admin.agent.put(`/api/admin/companies/${companies[0].id}/pricing`).set('X-CSRF-Token', admin.csrf).send({ showPrice: false }).expect(204);
+  const q2 = await cust.agent.post('/api/quotes').set('X-CSRF-Token', cust.csrf).send({ title: 'Hidden price', calc: letters }).expect(201);
+  assert.equal(q2.body.status, 'requested');
+});
+
+test('designs are private to a company; admins manage profiles', async () => {
+  const ctx = setup();
+  const { admin, cust } = await customer(ctx);
+  const d = await cust.agent.post('/api/designs').set('X-CSRF-Token', cust.csrf).send({ name: 'Shop front', spec: { text: 'AB' } }).expect(201);
+  assert.equal((await cust.agent.get(`/api/designs/${d.body.id}`).expect(200)).body.spec.text, 'AB');
+  await cust.agent.put(`/api/designs/${d.body.id}`).set('X-CSRF-Token', cust.csrf).send({ name: 'Renamed', spec: { text: 'CD' } }).expect(204);
+  // another company cannot see it
+  await request(ctx.app).post('/api/auth/register').send({ email: 'o@o.test', password: 'OtherPass12345', fullName: 'Ot Her', companyName: 'Other Co' });
+  const pend = (await admin.agent.get('/api/admin/users')).body;
+  await admin.agent.post(`/api/admin/users/${pend[0].id}/approve`).set('X-CSRF-Token', admin.csrf).expect(204);
+  const other = await login(ctx.app, 'o@o.test', 'OtherPass12345');
+  await other.agent.get(`/api/designs/${d.body.id}`).expect(404);
+  await other.agent.delete(`/api/designs/${d.body.id}`).set('X-CSRF-Token', other.csrf).expect(404);
+  await cust.agent.delete(`/api/designs/${d.body.id}`).set('X-CSRF-Token', cust.csrf).expect(204);
+
+  const opts = (await cust.agent.get('/api/calculator/options').expect(200)).body;
+  assert.ok(opts.profiles.length >= 7);
+  await cust.agent.post('/api/admin/profiles').set('X-CSRF-Token', cust.csrf).send({}).expect(403);
+  const p = { family: 'milled', name: 'Premium milled', type: 'flat_letters', faceMaterial: 'acrylic_10', sideMaterial: 'acrylic_10', depthCm: 3, priceAdjustPercent: 25 };
+  const created = await admin.agent.post('/api/admin/profiles').set('X-CSRF-Token', admin.csrf).send(p).expect(201);
+  await admin.agent.post('/api/admin/profiles').set('X-CSRF-Token', admin.csrf).send({ ...p, faceMaterial: 'gold' }).expect(400);
+  const plain = await cust.agent.post('/api/calculator/estimate').set('X-CSRF-Token', cust.csrf).send({ ...letters, type: 'flat_letters' }).expect(200);
+  const withProfile = await cust.agent.post('/api/calculator/estimate').set('X-CSRF-Token', cust.csrf).send({ ...letters, type: 'flat_letters', profileId: created.body.id }).expect(200);
+  assert.ok(withProfile.body.sellCents > plain.body.sellCents);
+});
+
+test('uploaded shape replaces average geometry; inconsistent shapes are rejected; weight is reported', () => {
+  const shape = { areaCm2: 1200, perimeterCm: 400, widthCm: 80, heightCm: 30, pieces: 4 };
+  const e = estimate({ ...letters, letters: undefined, shape }, DEFAULT_CONFIG);
+  assert.equal(e.approx.widthCm, 80);
+  assert.ok(e.weightKg > 0);
+  assert.throws(() => estimate({ ...letters, shape: { ...shape, areaCm2: 999999 } }, DEFAULT_CONFIG));
+});

@@ -1,4 +1,4 @@
-﻿'use strict';
+'use strict';
 // Pricing engine for 3D signs. Pure functions: no DB, no I/O, fully unit-testable.
 // ALL numbers in DEFAULT_CONFIG are PLACEHOLDERS so the system works out of the box.
 // Replace them with your real material prices, labour rate and margin (Calculator > Settings, admin only).
@@ -13,14 +13,15 @@ const DEFAULT_CONFIG = {
   minimumOrderCents: 15000,   // never sell below this (excl. VAT)
   wasteFactor: 1.15,          // material offcuts
   customersSeeEstimate: true, // false = customers only submit; staff see the price
+  instantQuotes: true,        // true = a quote made from the calculator is priced at once, so the customer can accept without waiting
   geometry: { widthFactor: 0.65, fillFactor: 0.55, perimeterFactor: 4.5 }, // average-letter approximations
   materials: {
-    acrylic_3: { label: 'Acrylic 3 mm', costPerM2Cents: 6500, color: '#f4f4f4' },
-    acrylic_5: { label: 'Acrylic 5 mm', costPerM2Cents: 9500, color: '#f4f4f4' },
-    acrylic_10: { label: 'Acrylic 10 mm', costPerM2Cents: 17000, color: '#f4f4f4' },
-    pvc_10: { label: 'PVC foam 10 mm', costPerM2Cents: 4500, color: '#ffffff' },
-    aluminium_2: { label: 'Aluminium 2 mm', costPerM2Cents: 11000, color: '#b8bec6' },
-    stainless_15: { label: 'Stainless steel 1.5 mm', costPerM2Cents: 24000, color: '#9aa0a8' },
+    acrylic_3: { label: 'Acrylic 3 mm', costPerM2Cents: 6500, color: '#f4f4f4', thicknessMm: 3, densityKgM3: 1180 },
+    acrylic_5: { label: 'Acrylic 5 mm', costPerM2Cents: 9500, color: '#f4f4f4', thicknessMm: 5, densityKgM3: 1180 },
+    acrylic_10: { label: 'Acrylic 10 mm', costPerM2Cents: 17000, color: '#f4f4f4', thicknessMm: 10, densityKgM3: 1180 },
+    pvc_10: { label: 'PVC foam 10 mm', costPerM2Cents: 4500, color: '#ffffff', thicknessMm: 10, densityKgM3: 600 },
+    aluminium_2: { label: 'Aluminium 2 mm', costPerM2Cents: 11000, color: '#b8bec6', thicknessMm: 2, densityKgM3: 2700 },
+    stainless_15: { label: 'Stainless steel 1.5 mm', costPerM2Cents: 24000, color: '#9aa0a8', thicknessMm: 1.5, densityKgM3: 7900 },
   },
   lightColors: {
     warm_white: { label: 'Warm white 3000K', color: '#ffd9a0', extraPerModuleCents: 0 },
@@ -34,6 +35,9 @@ const DEFAULT_CONFIG = {
     pins: { label: 'Pins on a template (wall)', perLetterCents: 400, perLightboxCents: 2500 },
     spacers: { label: 'Spacers (stand-off)', perLetterCents: 900, perLightboxCents: 6000 },
     raceway: { label: 'Raceway / mounting rail', perLetterCents: 1400, perLightboxCents: 9000 },
+    beam: { label: 'On a beam', perLetterCents: 1100, perLightboxCents: 7000 },
+    ladder_frame: { label: 'Ladder frame', perLetterCents: 1700, perLightboxCents: 11000 },
+    letter_frame: { label: 'Letter frame', perLetterCents: 2200, perLightboxCents: 14000 },
   },
   backCostPerM2Cents: 4500,
   paintCostPerM2Cents: 3500,
@@ -60,8 +64,9 @@ const configSchema = z.object({
   minimumOrderCents: money,
   wasteFactor: z.number().min(1).max(3),
   customersSeeEstimate: z.boolean(),
+  instantQuotes: z.boolean().default(true),
   geometry: z.object({ widthFactor: pos.max(3), fillFactor: pos.max(1), perimeterFactor: pos.max(20) }),
-  materials: z.record(z.string().regex(/^[a-z0-9_]{1,40}$/), z.object({ label: z.string().min(1).max(60), costPerM2Cents: money, color: z.string().regex(/^#[0-9a-fA-F]{6}$/).default('#f4f4f4') }))
+  materials: z.record(z.string().regex(/^[a-z0-9_]{1,40}$/), z.object({ label: z.string().min(1).max(60), costPerM2Cents: money, color: z.string().regex(/^#[0-9a-fA-F]{6}$/).default('#f4f4f4'), thicknessMm: pos.max(100).default(3), densityKgM3: pos.max(20000).default(1200) }))
     .refine((o) => Object.keys(o).length > 0, 'At least one material is required'),
   lightColors: z.record(z.string().regex(/^[a-z0-9_]{1,40}$/), z.object({
     label: z.string().min(1).max(60), color: z.string().regex(/^#[0-9a-fA-F]{6}$/), extraPerModuleCents: money,
@@ -99,11 +104,44 @@ const inputSchema = z.object({
   mounting: z.string().max(40).optional(),
   text: z.string().max(200).optional(),      // kept with the quote; used by the 3D preview and spec sheet
   font: z.string().max(40).optional(),
+  profileId: z.number().int().positive().optional(),
+  // Measured from an uploaded SVG in the browser (replaces the average-letter geometry). Staff verify before the real quote.
+  shape: z.object({
+    areaCm2: z.number().positive().max(10_000_000), perimeterCm: z.number().positive().max(10_000_000),
+    widthCm: z.number().positive().max(2000), heightCm: z.number().positive().max(2000), pieces: z.number().int().min(1).max(500),
+  }).refine((s) => s.areaCm2 <= s.widthCm * s.heightCm * 1.001 && s.perimeterCm >= s.widthCm + s.heightCm, 'Shape measurements are inconsistent').optional(),
+  faceRal: z.string().regex(/^[0-9]{4}$/).optional(),
+  housingRal: z.string().regex(/^[0-9]{4}$/).optional(),
+  beamRal: z.string().regex(/^([0-9]{4}|letter)$/).optional(),
+  beamMm: z.number().int().min(10).max(120).optional(),
+  cable: z.enum(['standard', 'custom']).optional(),
+  uploadedDesign: z.boolean().optional(),
 });
+
+// Per-customer price terms, set by an admin. Every field is optional: unset means "use the shop default".
+const customerPricingSchema = z.object({
+  discountPercent: z.number().min(-100).max(90).optional(),
+  marginPercent: z.number().min(0).max(1000).optional(),
+  minimumOrderCents: money.optional(),
+  vatPercent: z.number().min(0).max(100).optional(),
+  showPrice: z.boolean().optional(),
+  instantQuotes: z.boolean().optional(),
+  note: z.string().max(500).optional(),
+}).strict();
+
+function applyCustomer(config, cp) {
+  if (!cp) return config;
+  const c = { ...config };
+  for (const k of ['marginPercent', 'minimumOrderCents', 'vatPercent']) if (cp[k] !== undefined) c[k] = cp[k];
+  if (cp.discountPercent !== undefined) c.discountPercent = cp.discountPercent;
+  if (cp.showPrice !== undefined) c.customersSeeEstimate = cp.showPrice;
+  if (cp.instantQuotes !== undefined) c.instantQuotes = cp.instantQuotes;
+  return c;
+}
 
 class PricingError extends Error {}
 
-function estimate(rawInput, config) {
+function estimate(rawInput, config, extras = {}) {
   const inp = inputSchema.parse(rawInput);
   const c = config;
   const face = c.materials[inp.faceMaterial];
@@ -123,6 +161,7 @@ function estimate(rawInput, config) {
   const waste = c.wasteFactor;
   let ledWatts = 0;
   let approx = null;
+  let weightKg = 0;
 
   if (inp.type === 'lightbox') {
     if (!inp.widthCm || !inp.lightboxHeightCm) throw new PricingError('Width and height are required for a lightbox');
@@ -140,13 +179,16 @@ function estimate(rawInput, config) {
     if (mount && mount.perLightboxCents) add('mounting', mount.perLightboxCents);
     if (inp.installation) add('installation', c.installation.lightboxCents);
     approx = { widthCm: inp.widthCm, heightCm: inp.lightboxHeightCm };
+    weightKg = area * (face.thicknessMm / 1000) * face.densityKgM3 + perim * depthM * (side.thicknessMm / 1000) * side.densityKgM3;
   } else {
-    if (!inp.letters || !inp.heightCm) throw new PricingError('Letter count and height are required');
+    if (inp.shape && !inp.heightCm) inp.heightCm = inp.shape.heightCm; // an uploaded design carries its own height
+    if ((!inp.shape && !inp.letters) || !inp.heightCm) throw new PricingError('Letter count and height are required');
     const g = c.geometry;
     const hM = inp.heightCm / 100;
-    const faceArea = hM * (hM * g.widthFactor) * g.fillFactor; // m2 per letter
-    const perim = hM * g.perimeterFactor;                       // m per letter
-    const n = inp.letters;
+    const n = inp.shape ? inp.shape.pieces : inp.letters;
+    const faceArea = inp.shape ? inp.shape.areaCm2 / 10000 / n : hM * (hM * g.widthFactor) * g.fillFactor; // m2 per letter
+    const perim = inp.shape ? inp.shape.perimeterCm / 100 / n : hM * g.perimeterFactor;                    // m per letter
+    weightKg = n * (faceArea * (face.thicknessMm / 1000) * face.densityKgM3 + perim * depthM * (side.thicknessMm / 1000) * side.densityKgM3);
     add('face', n * faceArea * face.costPerM2Cents * waste);
     add('sides', n * perim * depthM * side.costPerM2Cents * waste);
     add('back', n * faceArea * c.backCostPerM2Cents * waste);
@@ -159,28 +201,31 @@ function estimate(rawInput, config) {
     add('labor', n * (c.labor.letterBaseHours + c.labor.letterHoursPer10cm * (inp.heightCm / 10)) * c.labor.ratePerHourCents);
     if (mount && mount.perLetterCents) add('mounting', n * mount.perLetterCents);
     if (inp.installation) add('installation', n * c.installation.perLetterCents);
-    approx = { widthCm: Math.round(n * inp.heightCm * g.widthFactor * 1.1), heightCm: inp.heightCm }; // rough: depends on the font
+    approx = inp.shape ? { widthCm: Math.round(inp.shape.widthCm), heightCm: Math.round(inp.shape.heightCm) }
+      : { widthCm: Math.round(n * inp.heightCm * g.widthFactor * 1.1), heightCm: inp.heightCm }; // rough: depends on the font
   }
   if (ledWatts > 0) add('power_supply', ledWatts * c.led.psuReserve * c.led.psuCostPerWattCents);
 
   const qty = inp.quantity;
   const breakdown = lines.map((l) => ({ key: l.key, cents: l.cents * qty }));
   const costCents = breakdown.reduce((s, l) => s + l.cents, 0);
-  let sellCents = Math.round(costCents * (1 + c.marginPercent / 100));
+  const adjust = (1 + (extras.profileAdjustPercent || 0) / 100) * (1 - (c.discountPercent || 0) / 100);
+  let sellCents = Math.round(costCents * (1 + c.marginPercent / 100) * adjust);
   const minimumApplied = sellCents < c.minimumOrderCents;
   if (minimumApplied) sellCents = c.minimumOrderCents;
   const vatCents = Math.round(sellCents * c.vatPercent / 100);
   return {
     currency: c.currency, costCents, marginPercent: c.marginPercent, sellCents, vatCents,
-    totalInclVatCents: sellCents + vatCents, minimumApplied, breakdown, approx,
+    totalInclVatCents: sellCents + vatCents, minimumApplied, breakdown, approx, discountPercent: c.discountPercent || 0,
+    weightKg: Math.round(weightKg * qty * 100) / 100,
   };
 }
 
 // What a customer may see: no cost, margin or breakdown.
 const publicView = (e) => ({
   currency: e.currency, sellCents: e.sellCents, vatCents: e.vatCents, totalInclVatCents: e.totalInclVatCents,
-  approx: e.approx,
+  approx: e.approx, discountPercent: e.discountPercent, weightKg: e.weightKg,
 });
 
-module.exports = { TYPES, DEFAULT_CONFIG, configSchema, inputSchema, estimate, publicView, PricingError };
+module.exports = { TYPES, DEFAULT_CONFIG, configSchema, inputSchema, customerPricingSchema, applyCustomer, estimate, publicView, PricingError };
 

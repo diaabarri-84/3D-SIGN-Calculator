@@ -57,3 +57,19 @@ a printable spec sheet and a "Request a quote" button that creates a quote with 
   The overall size shown is an approximation. Exact outlines from DXF/SVG are a later phase.
 - **New pricing settings**: `lightColors` (with per-module surcharge) and `mountingOptions` (per letter / per lightbox), editable under Pricing settings.
   All values are placeholders until you enter real prices.
+
+## Profiles, saved designs, uploads, customer prices (v2)
+
+- **Profiles** (admin: Profiles): the products customers pick in step 2 (family, sign type, default materials, depth, default light, price adjustment %).
+  A profile's price adjustment multiplies the sell price. Seven placeholder profiles are created by migration 3; edit or delete them.
+- **Saved designs**: Save stores the full wizard state in the database for the customer's company. Anyone in that company can open it
+  from My designs or via Copy link (`#/calculator/<id>`). Other companies get 404.
+- **Upload your own design**: SVG (max 300 KB, closed filled outlines) is parsed in the browser (three.js SVGLoader), shown in 3D and measured
+  (area, perimeter, size, pieces). Those numbers replace the average-letter geometry in the estimate and the weight. The original file is attached
+  to the quote on request. A PDF is attached only (no 3D). Measurements come from the browser, so staff must check them before confirming a price.
+- **RAL colours**: `public/ral.js` holds RAL Classic numbers with approximate screen colours. Replace or extend after checking licensing and a physical fan deck.
+- **Instant quotes**: when `instantQuotes` is on and the customer may see prices, a quote made from the calculator is created already priced
+  (status `quoted`), so the customer can accept straight away. Staff can still change the price while it is `quoted`.
+- **Customer prices** (admin: Customer prices): per company discount %, margin %, minimum order, VAT % (0 for reverse charge), show or hide prices,
+  instant quotes on or off. Empty means the shop default. Staff can price as a customer with `?companyId=` on the estimate endpoint.
+  Customers only see their final price and their discount percentage, never cost or margin.

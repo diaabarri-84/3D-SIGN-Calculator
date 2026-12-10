@@ -16,6 +16,24 @@ const quoteCreate = z.object({
   quantity: z.number().int().min(1).max(100000).default(1),
   calc: pricing.inputSchema.optional(), // calculator inputs; the server recomputes the estimate itself
 });
+const designSchema = z.object({
+  name: z.string().trim().min(1).max(100),
+  spec: z.record(z.string(), z.any()).refine((o) => JSON.stringify(o).length <= 20000, 'Design is too large'),
+  svgText: z.string().max(300_000).nullable().optional(),
+});
+const profileSchema = z.object({
+  family: z.enum(['channel', 'milled', 'lightbox']),
+  name: z.string().trim().min(2).max(60),
+  description: z.string().trim().max(200).default(''),
+  type: z.enum(pricing.TYPES),
+  faceMaterial: z.string().min(1).max(40),
+  sideMaterial: z.string().min(1).max(40),
+  depthCm: z.number().min(0.5).max(60),
+  defaultLight: z.string().max(40).nullable().optional(),
+  priceAdjustPercent: z.number().min(-90).max(500).default(0),
+  active: z.boolean().default(true),
+  sortOrder: z.number().int().min(0).max(1000).default(0),
+});
 const priceSchema = z.object({ priceCents: z.number().int().min(0).max(100_000_000) });
 const messageSchema = z.object({ body: z.string().trim().min(1).max(4000) });
 const stageSchema = z.object({ stage: z.enum(STAGES), note: z.string().trim().max(500).default('') });
@@ -81,16 +99,34 @@ module.exports = function portalRoutes({ db, cfg, audit }) {
     const parsed = pricing.configSchema.safeParse(JSON.parse(row.value));
     return parsed.success ? parsed.data : pricing.DEFAULT_CONFIG;
   };
-  const runEstimate = (input) => {
-    try { return pricing.estimate(input, getPricingConfig()); }
-    catch (e) {
+  const companyTerms = (companyId) => {
+    if (!companyId) return null;
+    const row = db.prepare('SELECT pricing_json FROM companies WHERE id = ?').get(companyId);
+    if (!row || !row.pricing_json) return null;
+    const p = pricing.customerPricingSchema.safeParse(JSON.parse(row.pricing_json));
+    return p.success ? p.data : null;
+  };
+  // Shop defaults with this customer's own terms applied on top.
+  const effectiveConfig = (companyId) => pricing.applyCustomer(getPricingConfig(), companyTerms(companyId));
+  const runEstimate = (input, companyId) => {
+    try {
+      const profile = input.profileId ? db.prepare('SELECT price_adjust_percent AS p FROM profiles WHERE id = ? AND active = 1').get(input.profileId) : null;
+      return pricing.estimate(input, effectiveConfig(companyId), { profileAdjustPercent: profile ? profile.p : 0 });
+    } catch (e) {
       if (e instanceof pricing.PricingError) throw httpError(400, e.message);
       throw e;
     }
   };
+  const profileDto = (p) => ({
+    id: p.id, family: p.family, name: p.name, description: p.description, type: p.type,
+    faceMaterial: p.face_material, sideMaterial: p.side_material, depthCm: p.depth_cm,
+    defaultLight: p.default_light, priceAdjustPercent: p.price_adjust_percent, active: !!p.active, sortOrder: p.sort_order,
+  });
+  // Staff have no company; they may price "as" a customer with ?companyId=.
+  const pricingCompany = (req) => (isStaff(req.user) ? Number(req.query.companyId) || null : req.user.company_id);
 
   r.get('/calculator/options', wrap((req, res) => {
-    const c = getPricingConfig();
+    const c = effectiveConfig(pricingCompany(req));
     res.json({
       types: pricing.TYPES,
       materials: Object.entries(c.materials).map(([key, m]) => ({ key, label: m.label, color: m.color })),
@@ -100,15 +136,17 @@ module.exports = function portalRoutes({ db, cfg, audit }) {
         { key: 'roboto', label: 'Sans bold' }, { key: 'roboto_light', label: 'Sans light' },
         { key: 'slab', label: 'Serif (slab)' }, { key: 'script', label: 'Script' },
       ],
+      profiles: db.prepare('SELECT * FROM profiles WHERE active = 1 ORDER BY sort_order, id').all().map(profileDto),
       currency: c.currency, vatPercent: c.vatPercent,
       showEstimate: isStaff(req.user) || c.customersSeeEstimate,
+      instantQuotes: !!c.instantQuotes,
     });
   }));
-
   r.post('/calculator/estimate', validate(pricing.inputSchema), wrap((req, res) => {
-    const c = getPricingConfig();
+    const companyId = pricingCompany(req);
+    const c = effectiveConfig(companyId);
     if (!isStaff(req.user) && !c.customersSeeEstimate) throw httpError(403, 'Estimates are provided by our team after you request a quote');
-    const e = runEstimate(req.body);
+    const e = runEstimate(req.body, companyId);
     res.json(isStaff(req.user) ? e : pricing.publicView(e));
   }));
 
@@ -130,14 +168,16 @@ module.exports = function portalRoutes({ db, cfg, audit }) {
   r.post('/quotes', validate(quoteCreate), wrap((req, res) => {
     if (!req.user.company_id) throw httpError(400, 'User has no company');
     const b = req.body;
-    let calcJson = null, suggested = null;
+    let calcJson = null, suggested = null, instantPrice = null;
     if (b.calc) {
-      const e = runEstimate(b.calc);
+      const e = runEstimate(b.calc, req.user.company_id);
       calcJson = JSON.stringify(b.calc);
       suggested = e.sellCents;
+      // Instant quote: the customer already saw this price, so it can be accepted straight away. Staff may still revise it.
+      if (effectiveConfig(req.user.company_id).instantQuotes && effectiveConfig(req.user.company_id).customersSeeEstimate) instantPrice = e.sellCents;
     }
-    const id = db.prepare('INSERT INTO quotes (company_id, created_by, title, description, quantity, calc_json, suggested_price_cents) VALUES (?,?,?,?,?,?,?)')
-      .run(req.user.company_id, req.user.id, b.title, b.description, b.calc ? b.calc.quantity : b.quantity, calcJson, suggested).lastInsertRowid;
+    const id = db.prepare('INSERT INTO quotes (company_id, created_by, title, description, quantity, calc_json, suggested_price_cents, price_cents, status) VALUES (?,?,?,?,?,?,?,?,?)')
+      .run(req.user.company_id, req.user.id, b.title, b.description, b.calc ? b.calc.quantity : b.quantity, calcJson, suggested, instantPrice, instantPrice === null ? 'requested' : 'quoted').lastInsertRowid;
     audit(req, 'quote.create', 'quote', Number(id));
     res.status(201).json(quoteDto(db.prepare('SELECT * FROM quotes WHERE id = ?').get(id), isStaff(req.user)));
   }));
@@ -279,6 +319,87 @@ module.exports = function portalRoutes({ db, cfg, audit }) {
     const info = db.prepare("UPDATE invoices SET status = ? WHERE id = ? AND status = 'open'").run(req.body.status, req.id);
     if (!info.changes) throw httpError(409, 'Invoice not found or not open');
     audit(req, 'invoice.status', 'invoice', req.id);
+    res.status(204).end();
+  }));
+
+  // ---- Saved designs (shared inside one company; copy the link to hand one to a colleague) ----
+  const designDto = (d, full) => ({
+    id: d.id, name: d.name, updatedAt: d.updated_at,
+    ...(full ? { spec: JSON.parse(d.spec_json), svgText: d.svg_text } : {}),
+  });
+  const loadDesign = (req, id) => {
+    const s = scope(req.user);
+    const d = db.prepare(`SELECT * FROM designs WHERE id = ? AND ${s.sql}`).get(id, ...s.params);
+    if (!d) throw httpError(404, 'Design not found');
+    return d;
+  };
+  r.get('/designs', wrap((req, res) => {
+    const s = scope(req.user);
+    res.json(db.prepare(`SELECT id, name, updated_at FROM designs WHERE ${s.sql} ORDER BY updated_at DESC, id DESC LIMIT 100`).all(...s.params).map((d) => designDto(d, false)));
+  }));
+  r.post('/designs', validate(designSchema), wrap((req, res) => {
+    if (!req.user.company_id) throw httpError(400, 'User has no company');
+    const n = db.prepare('SELECT COUNT(*) n FROM designs WHERE company_id = ?').get(req.user.company_id).n;
+    if (n >= 200) throw httpError(409, 'Too many saved designs; delete some first');
+    const id = db.prepare('INSERT INTO designs (company_id, created_by, name, spec_json, svg_text) VALUES (?,?,?,?,?)')
+      .run(req.user.company_id, req.user.id, req.body.name, JSON.stringify(req.body.spec), req.body.svgText || null).lastInsertRowid;
+    res.status(201).json({ id: Number(id) });
+  }));
+  r.get('/designs/:id', idParam, wrap((req, res) => res.json(designDto(loadDesign(req, req.id), true))));
+  r.put('/designs/:id', idParam, validate(designSchema), wrap((req, res) => {
+    const d = loadDesign(req, req.id);
+    db.prepare("UPDATE designs SET name = ?, spec_json = ?, svg_text = ?, updated_at = datetime('now') WHERE id = ?")
+      .run(req.body.name, JSON.stringify(req.body.spec), req.body.svgText || null, d.id);
+    res.status(204).end();
+  }));
+  r.delete('/designs/:id', idParam, wrap((req, res) => {
+    const d = loadDesign(req, req.id);
+    db.prepare('DELETE FROM designs WHERE id = ?').run(d.id);
+    res.status(204).end();
+  }));
+
+  // ---- Admin: profiles (the products customers pick in the calculator) ----
+  const checkProfileKeys = (p) => {
+    const c = getPricingConfig();
+    if (!c.materials[p.faceMaterial] || !c.materials[p.sideMaterial]) throw httpError(400, 'Unknown material');
+    if (p.defaultLight && !c.lightColors[p.defaultLight]) throw httpError(400, 'Unknown light colour');
+  };
+  r.get('/admin/profiles', requireAdmin, wrap((_req, res) => {
+    res.json(db.prepare('SELECT * FROM profiles ORDER BY sort_order, id').all().map(profileDto));
+  }));
+  r.post('/admin/profiles', requireAdmin, validate(profileSchema), wrap((req, res) => {
+    checkProfileKeys(req.body); const b = req.body;
+    const id = db.prepare('INSERT INTO profiles (family, name, description, type, face_material, side_material, depth_cm, default_light, price_adjust_percent, active, sort_order) VALUES (?,?,?,?,?,?,?,?,?,?,?)')
+      .run(b.family, b.name, b.description, b.type, b.faceMaterial, b.sideMaterial, b.depthCm, b.defaultLight || null, b.priceAdjustPercent, b.active ? 1 : 0, b.sortOrder).lastInsertRowid;
+    audit(req, 'profile.create', 'profile', Number(id));
+    res.status(201).json({ id: Number(id) });
+  }));
+  r.put('/admin/profiles/:id', idParam, requireAdmin, validate(profileSchema), wrap((req, res) => {
+    checkProfileKeys(req.body); const b = req.body;
+    const info = db.prepare('UPDATE profiles SET family=?, name=?, description=?, type=?, face_material=?, side_material=?, depth_cm=?, default_light=?, price_adjust_percent=?, active=?, sort_order=? WHERE id=?')
+      .run(b.family, b.name, b.description, b.type, b.faceMaterial, b.sideMaterial, b.depthCm, b.defaultLight || null, b.priceAdjustPercent, b.active ? 1 : 0, b.sortOrder, req.id);
+    if (!info.changes) throw httpError(404, 'Profile not found');
+    audit(req, 'profile.update', 'profile', req.id);
+    res.status(204).end();
+  }));
+  r.delete('/admin/profiles/:id', idParam, requireAdmin, wrap((req, res) => {
+    const info = db.prepare('DELETE FROM profiles WHERE id = ?').run(req.id);
+    if (!info.changes) throw httpError(404, 'Profile not found');
+    audit(req, 'profile.delete', 'profile', req.id);
+    res.status(204).end();
+  }));
+
+  // ---- Admin: per-customer price terms ----
+  r.get('/admin/companies', requireAdmin, wrap((_req, res) => {
+    res.json(db.prepare('SELECT id, name, vat_number, pricing_json FROM companies ORDER BY name').all().map((c) => ({
+      id: c.id, name: c.name, vatNumber: c.vat_number, pricing: c.pricing_json ? JSON.parse(c.pricing_json) : {},
+    })));
+  }));
+  r.put('/admin/companies/:id/pricing', idParam, requireAdmin, validate(pricing.customerPricingSchema), wrap((req, res) => {
+    const json = Object.keys(req.body).length ? JSON.stringify(req.body) : null;
+    const info = db.prepare('UPDATE companies SET pricing_json = ? WHERE id = ?').run(json, req.id);
+    if (!info.changes) throw httpError(404, 'Company not found');
+    audit(req, 'company.pricing', 'company', req.id);
     res.status(204).end();
   }));
 

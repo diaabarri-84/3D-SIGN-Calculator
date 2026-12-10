@@ -115,7 +115,7 @@
   // ---------- Shell ----------
   function shell(active, ...content) {
     const links = [['dashboard', t('dashboard')], ['calculator', t('calculator')], ['quotes', t('quotes')], ['orders', t('orders')], ['invoices', t('invoices')]];
-    if (state.user.role === 'admin') links.push(['admin', t('admin')], ['pricing', t('pricingSettings')]);
+    if (state.user.role === 'admin') links.push(['admin', t('admin')], ['customers', t('customersPricing')], ['profiles', t('profiles')], ['pricing', t('pricingSettings')]);
     mount(h('div', { class: 'shell' },
       h('nav', { class: 'side' }, h('h1', {}, state.brand),
         ...links.map(([k, label]) => h('a', { href: '#/' + k, class: k === active ? 'active' : '' }, label))),
@@ -251,7 +251,7 @@
         ['', (r) => h('button', { onclick: withErr(async () => { await api('POST', `/api/admin/users/${r.id}/approve`); route(); }) }, t('approve'))]], list)));
   }
 
-  // ---------- 3D sign calculator (step-by-step wizard with live 3D preview) ----------
+  // ---------- 3D sign calculator (8-step wizard, live 3D preview, saved designs) ----------
   let preview3dLoading = null;
   function loadPreview3D() {
     if (window.Preview3D) return Promise.resolve(window.Preview3D);
@@ -267,90 +267,190 @@
     return preview3dLoading;
   }
 
-  const STEPS = ['design', 'size', 'material', 'light', 'mounting', 'quote'];
+  const STEPS = ['design', 'profile', 'size', 'housing', 'front', 'light', 'mounting', 'quote'];
+  const ralHex = (code) => { const r = (window.RAL || []).find((x) => x.code === code); return r ? r.hex : null; };
+  const textOn = (hex) => { const n = parseInt(hex.slice(1), 16); return ((n >> 16) & 255) * 0.299 + ((n >> 8) & 255) * 0.587 + (n & 255) * 0.114 > 150 ? '#10151f' : '#ffffff'; };
 
-  async function calculatorView() {
+  function ralPicker(current, onPick, extras = []) {
+    const grid = h('div', { class: 'ral-grid' });
+    const search = h('input', { placeholder: t('searchRal'), maxlength: 4, inputmode: 'numeric' });
+    const draw = () => {
+      const q = search.value.trim();
+      grid.replaceChildren(
+        ...extras.map((x) => {
+          const b = h('button', { type: 'button', class: 'opt small' + (current === x.value ? ' on' : '') }, x.label);
+          b.addEventListener('click', () => { current = x.value; onPick(x.value); draw(); });
+          return b;
+        }),
+        ...window.RAL.filter((r) => !q || r.code.startsWith(q)).map((r) => {
+          const b = h('button', { type: 'button', class: 'ral' + (current === r.code ? ' on' : ''), title: 'RAL ' + r.code }, r.code);
+          b.style.background = r.hex; b.style.color = textOn(r.hex);
+          b.addEventListener('click', () => { current = r.code; onPick(r.code); draw(); });
+          return b;
+        }));
+    };
+    search.addEventListener('input', draw); draw();
+    return h('div', {}, search, grid, h('p', { class: 'muted' }, t('ralNote')));
+  }
+
+  async function calculatorView(designIdParam) {
     const o = await api('GET', '/api/calculator/options');
-    const storeKey = 'wizard:' + state.user.id;
-    const pick = (list, key, fallback) => (list.some((x) => x.key === key) ? key : fallback);
+    const storeKey = 'wizard2:' + state.user.id;
+    const first = o.profiles[0];
     const defaults = {
-      step: 0, type: o.types[0], text: 'AB', font: o.fonts[0].key, heightCm: 30, depthCm: 5, widthCm: 100, lbHeightCm: 50,
-      quantity: 1, faceMaterial: o.materials[0].key, sideMaterial: o.materials[Math.min(4, o.materials.length - 1)].key,
-      painted: false, lightColor: o.lightColors[0] && o.lightColors[0].key, mounting: o.mountingOptions[0] && o.mountingOptions[0].key,
-      installation: false, title: '',
+      step: 0, mode: 'text', profileId: first ? first.id : null, family: first ? first.family : 'channel',
+      type: first ? first.type : o.types[0], text: 'AB', font: o.fonts[0].key, svgText: null, svgName: '', pdfName: '', pieces: 1,
+      heightCm: null, depthCm: first ? first.depthCm : 5, widthCm: null, lbHeightCm: null, quantity: 1,
+      faceMaterial: first ? first.faceMaterial : o.materials[0].key, sideMaterial: first ? first.sideMaterial : o.materials[0].key,
+      faceRal: null, housingRal: null, lightColor: first ? first.defaultLight : null, mounting: null, beamMm: 20, beamRal: 'letter',
+      installation: false, cable: 'standard', remarks: '', designName: '', designId: null,
+    };
+    const has = (list, key) => list.some((x) => x.key === key);
+    const sanitize = (src) => {
+      const out = { ...defaults };
+      for (const k of Object.keys(defaults)) {
+        const v = src ? src[k] : undefined;
+        if (v === undefined) continue;
+        if (v === null ? defaults[k] === null || k === 'faceRal' || k === 'housingRal' || k === 'lightColor' || k === 'mounting' : typeof v === typeof defaults[k] || defaults[k] === null) out[k] = v;
+      }
+      // Never trust saved values: re-validate against what the server offers now.
+      if (!o.types.includes(out.type)) out.type = defaults.type;
+      if (!has(o.fonts, out.font)) out.font = defaults.font;
+      if (!has(o.materials, out.faceMaterial)) out.faceMaterial = defaults.faceMaterial;
+      if (!has(o.materials, out.sideMaterial)) out.sideMaterial = defaults.sideMaterial;
+      if (out.lightColor && !has(o.lightColors, out.lightColor)) out.lightColor = null;
+      if (out.mounting && !has(o.mountingOptions, out.mounting)) out.mounting = null;
+      if (out.profileId && !o.profiles.some((p) => p.id === out.profileId)) out.profileId = defaults.profileId;
+      for (const k of ['faceRal', 'housingRal']) if (out[k] && !ralHex(out[k])) out[k] = null;
+      if (out.beamRal !== 'letter' && !ralHex(out.beamRal)) out.beamRal = 'letter';
+      if (!['text', 'svg', 'pdf'].includes(out.mode)) out.mode = 'text';
+      out.step = Math.min(Math.max(Math.round(Number(out.step)) || 0, 0), STEPS.length - 1);
+      out.text = String(out.text || '').slice(0, 40);
+      if (typeof out.svgText !== 'string') out.svgText = null;
+      if (out.mode === 'svg' && !out.svgText) out.mode = 'text';
+      if (typeof out.svgText === 'string' && out.svgText.length > 300000) { out.svgText = null; if (out.mode === 'svg') out.mode = 'text'; }
+      for (const k of ['heightCm', 'widthCm', 'lbHeightCm']) if (out[k] !== null && !(Number(out[k]) > 0)) out[k] = null;
+      if (!(Number(out.depthCm) > 0)) out.depthCm = defaults.depthCm;
+      return out;
     };
     let stored = {};
     try { stored = JSON.parse(localStorage.getItem(storeKey) || '{}') || {}; } catch { stored = {}; }
-    const W = Object.assign({}, defaults, stored);
-    // Never trust stored values: re-validate against what the server offers now.
-    if (!o.types.includes(W.type)) W.type = defaults.type;
-    W.font = pick(o.fonts, W.font, defaults.font);
-    W.faceMaterial = pick(o.materials, W.faceMaterial, defaults.faceMaterial);
-    W.sideMaterial = pick(o.materials, W.sideMaterial, defaults.sideMaterial);
-    W.lightColor = pick(o.lightColors, W.lightColor, defaults.lightColor);
-    W.mounting = pick(o.mountingOptions, W.mounting, defaults.mounting);
-    W.step = Math.min(Math.max(Number(W.step) || 0, 0), STEPS.length - 1);
-    W.text = String(W.text || '').slice(0, 40);
+    let W = sanitize(stored);
+    if (designIdParam) {
+      try {
+        const d = await api('GET', '/api/designs/' + Number(designIdParam));
+        W = sanitize({ ...d.spec, svgText: d.svgText, designId: d.id, designName: d.name, step: 0 });
+      } catch (e) { /* unknown design: fall back to the draft */ }
+    }
 
+    let pdfFile = null, night = false, pv = null, E = null, estTimer = 0, estError = '', svgError = '', designs = [];
+    const profileOf = (id) => o.profiles.find((p) => p.id === id);
     const isLetters = () => W.type !== 'lightbox';
     const isLit = () => W.type !== 'flat_letters';
-    const lettersCount = () => Math.max(1, W.text.replace(/\s/g, '').length);
+    const faceAcrylic = () => /^acrylic/.test(W.faceMaterial);
     const colorOf = (list, key) => (list.find((x) => x.key === key) || {}).color;
     const labelOf = (list, key) => (list.find((x) => x.key === key) || {}).label || '';
     const num = (v, d) => { const n = Number(v); return Number.isFinite(n) && n > 0 ? n : d; };
-    let night = false, pv = null, E = null, estTimer = 0, estError = '';
+    const svgMeasure = () => {
+      if (W.mode !== 'svg' || !W.svgText || !window.Preview3D) return null;
+      try { return window.Preview3D.measureSvg(W.svgText); } catch { return null; }
+    };
+    const lettersCount = () => {
+      if (W.mode === 'svg') { const m = svgMeasure(); return m ? m.pieces : 1; }
+      if (W.mode === 'pdf') return Math.max(1, Math.round(num(W.pieces, 1)));
+      return Math.max(1, W.text.replace(/\s/g, '').length);
+    };
+    const sizeReady = () => (isLetters() ? num(W.heightCm, 0) > 0 : num(W.widthCm, 0) > 0 && num(W.lbHeightCm, 0) > 0);
 
-    const input = () => ({
-      type: W.type, quantity: Math.max(1, Math.round(num(W.quantity, 1))), depthCm: num(W.depthCm, 5),
-      faceMaterial: W.faceMaterial, sideMaterial: W.sideMaterial, painted: !!W.painted, installation: !!W.installation,
-      mounting: W.mounting, text: isLetters() ? W.text : undefined, font: isLetters() ? W.font : undefined,
-      ...(isLit() ? { lightColor: W.lightColor } : {}),
-      ...(isLetters() ? { letters: lettersCount(), heightCm: num(W.heightCm, 30) }
-        : { widthCm: num(W.widthCm, 100), lightboxHeightCm: num(W.lbHeightCm, 50) }),
-    });
-    const previewSpec = () => ({
-      type: W.type, text: W.text || 'AB', font: W.font, heightCm: num(W.heightCm, 30), depthCm: num(W.depthCm, 5),
-      widthCm: num(W.widthCm, 100), lbHeightCm: num(W.lbHeightCm, 50), night,
-      faceColor: colorOf(o.materials, W.faceMaterial), sideColor: colorOf(o.materials, W.sideMaterial),
-      lit: isLit(), lightColor: colorOf(o.lightColors, W.lightColor),
-    });
+    // What the customer still has to decide (each entry points at the step that fixes it).
+    const missing = () => {
+      const m = [];
+      if (W.mode === 'text' ? !W.text.trim() && isLetters() : W.mode === 'svg' ? !W.svgText : !pdfFile && !W.pdfName) m.push(['design', t('missDesign')]);
+      if (!sizeReady()) m.push(['size', isLetters() ? t('missHeight') : t('missSize')]);
+      if (!W.housingRal) m.push(['housing', t('missHousing')]);
+      if (faceAcrylic() && !W.faceRal) m.push(['front', t('missFront')]);
+      if (isLit() && !W.lightColor) m.push(['light', t('missLight')]);
+      if (!W.mounting) m.push(['mounting', t('missMounting')]);
+      return m;
+    };
+
+    const input = () => {
+      const base = {
+        type: W.type, quantity: Math.max(1, Math.round(num(W.quantity, 1))), depthCm: num(W.depthCm, 5),
+        faceMaterial: W.faceMaterial, sideMaterial: W.sideMaterial, painted: !!W.housingRal, installation: !!W.installation,
+        mounting: W.mounting || undefined, profileId: W.profileId || undefined, cable: W.cable,
+        faceRal: W.faceRal || undefined, housingRal: W.housingRal || undefined,
+      };
+      if (isLit() && W.lightColor) base.lightColor = W.lightColor;
+      if (W.mounting === 'beam') { base.beamMm = W.beamMm; base.beamRal = W.beamRal || undefined; }
+      if (isLetters()) {
+        base.heightCm = num(W.heightCm, 30);
+        const m = svgMeasure();
+        if (m) {
+          const s = base.heightCm / m.hU, r2 = (x) => Math.round(x * 100) / 100;
+          base.shape = { areaCm2: r2(m.areaU2 * s * s), perimeterCm: r2(m.perimU * s), widthCm: Math.ceil(m.wU * s * 100) / 100, heightCm: Math.ceil(m.hU * s * 100) / 100, pieces: m.pieces };
+          base.uploadedDesign = true;
+        } else { base.letters = lettersCount(); if (W.mode === 'text') { base.text = W.text; base.font = W.font; } }
+      } else { base.widthCm = num(W.widthCm, 100); base.lightboxHeightCm = num(W.lbHeightCm, 50); }
+      return base;
+    };
+    const previewSpec = () => {
+      const matFace = colorOf(o.materials, W.faceMaterial), matSide = colorOf(o.materials, W.sideMaterial);
+      const housing = ralHex(W.housingRal);
+      return {
+        type: W.type, text: W.text || 'AB', font: W.font, heightCm: num(W.heightCm, 30), depthCm: num(W.depthCm, 5),
+        widthCm: num(W.widthCm, 100), lbHeightCm: num(W.lbHeightCm, 50), night,
+        svgText: W.mode === 'svg' ? W.svgText : null,
+        faceColor: faceAcrylic() ? (ralHex(W.faceRal) || matFace) : (housing || matFace), sideColor: housing || matSide,
+        lit: isLit(), lightColor: colorOf(o.lightColors, W.lightColor),
+      };
+    };
 
     const stamp = h('span', { class: 'muted' });
     const save = () => {
-      localStorage.setItem(storeKey, JSON.stringify(W));
+      try { localStorage.setItem(storeKey, JSON.stringify(W)); } catch { /* quota: draft only lives in memory */ }
       stamp.textContent = `${t('savedAuto')} ${new Date().toTimeString().slice(0, 5)}`;
     };
 
     const stepper = h('div', { class: 'wz-steps', role: 'tablist' });
     const panel = h('div', { class: 'card wz-panel' });
     const summary = h('div', { class: 'card wz-summary' });
+    const bar = h('div', { class: 'card wz-bar' });
+    const designsEl = h('div', { class: 'card' });
     const previewEl = h('div', { class: 'wz-canvas' }, h('p', { class: 'muted wz-loading' }, t('previewLoading')));
 
-    // ----- estimate (debounced) -----
     const refreshEstimate = () => {
       clearTimeout(estTimer);
+      if (!o.showEstimate) return;
+      if (!sizeReady()) { E = null; estError = ''; renderSummary(); return; }
       estTimer = setTimeout(async () => {
         try { E = await api('POST', '/api/calculator/estimate', input()); estError = ''; }
-        catch (e) { E = null; estError = o.showEstimate ? e.message : ''; }
+        catch (e) { E = null; estError = e.message; }
         renderSummary();
         if (STEPS[W.step] === 'quote') renderPanel();
       }, 300);
     };
     const changed = () => {
-      save(); renderSummary();
-      if (pv) pv.update(previewSpec()).catch(() => {});
-      if (o.showEstimate) refreshEstimate();
+      save(); renderSummary(); renderBar();
+      if (pv) pv.update(previewSpec()).then(() => renderSummary()).catch((e) => { svgError = e.message; renderPanel(); });
+      refreshEstimate();
     };
 
-    // ----- widgets -----
-    const numInput = (key, min, step) => {
-      const i = h('input', { type: 'number', min, step: step || 'any', value: W[key] });
-      i.addEventListener('input', () => { W[key] = i.value === '' ? '' : Number(i.value); changed(); });
-      return i;
+    // ----- small widgets -----
+    const numMm = (key, min, presets) => {
+      const cur = W[key] ? Math.round(W[key] * 10) : '';
+      const i = h('input', { type: 'number', min, step: 1, value: cur });
+      i.addEventListener('input', () => { W[key] = i.value === '' ? null : Number(i.value) / 10; changed(); renderBar(); markTodos(); });
+      const row = presets ? h('div', { class: 'cards' }, ...presets.map((p) => {
+        const b = h('button', { type: 'button', class: 'opt small' }, String(p));
+        b.addEventListener('click', () => { W[key] = p / 10; i.value = p; changed(); markTodos(); });
+        return b;
+      })) : '';
+      return h('div', {}, i, row);
     };
-    const selectOf = (key, list) => {
+    const selectOf = (key, list, after) => {
       const s = h('select', {}, ...list.map((x) => h('option', { value: x.key, selected: x.key === W[key] }, x.label)));
-      s.addEventListener('change', () => { W[key] = s.value; changed(); });
+      s.addEventListener('change', () => { W[key] = s.value; changed(); if (after) after(); });
       return s;
     };
     const checkbox = (key, label) => {
@@ -359,77 +459,157 @@
       return h('label', { class: 'check' }, c, ' ', label);
     };
     const swatch = (hex) => { const s = h('span', { class: 'swatch' }); s.style.background = hex; return s; };
+    const choice = (label, on, fn) => { const b = h('button', { type: 'button', class: 'opt' + (on ? ' on' : '') }, label); b.addEventListener('click', fn); return b; };
+    const todoTag = (stepKey) => h('button', { type: 'button', class: 'todo', onclick: () => go_(STEPS.indexOf(stepKey)) }, '• ' + t('stillToChoose'));
+    const markTodos = () => {};
+
+    // ----- upload handling (the file is read in the browser only) -----
+    async function onFile(file) {
+      svgError = '';
+      if (!file) return;
+      const name = file.name.slice(0, 100), lower = name.toLowerCase();
+      if (lower.endsWith('.svg')) {
+        if (file.size > 300000) { svgError = t('svgTooBig'); return renderPanel(); }
+        const text = await file.text();
+        try {
+          const P = await loadPreview3D();
+          const m = P.measureSvg(text);
+          Object.assign(W, { mode: 'svg', svgText: text, svgName: name, pdfName: '' });
+          pdfFile = null;
+          const mm = Math.round(m.hU * 25.4 / 96); // SVG user units are 1/96 inch
+          W.heightCm = Math.max(0.5, mm / 10);
+          W.drawnMm = mm;
+        } catch (e) { svgError = e.message; return renderPanel(); }
+      } else if (lower.endsWith('.pdf')) {
+        if (file.size > 5 * 1024 * 1024) { svgError = t('pdfTooBig'); return renderPanel(); }
+        pdfFile = file; Object.assign(W, { mode: 'pdf', svgText: null, svgName: '', pdfName: name });
+      } else { svgError = t('badFile'); return renderPanel(); }
+      changed(); renderPanel();
+    }
 
     // ----- steps -----
     function renderPanel() {
       const step = STEPS[W.step];
       const body = [];
       if (step === 'design') {
-        body.push(h('div', { class: 'cards' }, ...o.types.map((k) => {
-          const b = h('button', { type: 'button', class: 'opt' + (W.type === k ? ' on' : '') }, t(k));
-          b.addEventListener('click', () => { W.type = k; changed(); renderPanel(); });
+        body.push(h('div', { class: 'cards' },
+          choice(t('typeText'), W.mode === 'text', () => { W.mode = 'text'; changed(); renderPanel(); }),
+          choice(t('uploadDesign'), W.mode !== 'text', () => { const f = h('input', { type: 'file', accept: '.svg,.pdf' }); f.addEventListener('change', () => onFile(f.files[0])); f.click(); })));
+        if (W.mode === 'text') {
+          if (isLetters()) {
+            const txt = h('input', { maxlength: 40, value: W.text, placeholder: 'AB' });
+            const count = h('p', { class: 'muted' }, `${t('letters')}: ${lettersCount()}`);
+            txt.addEventListener('input', () => { W.text = txt.value.slice(0, 40); count.textContent = `${t('letters')}: ${lettersCount()}`; changed(); });
+            body.push(field(t('yourText'), txt), field(t('font'), selectOf('font', o.fonts)), count);
+          } else body.push(h('p', { class: 'muted' }, t('lightboxNote')));
+        } else {
+          body.push(h('p', { class: 'muted' }, t('uploadHint')));
+          if (W.mode === 'svg') {
+            const sm = svgMeasure();
+            const mm = W.drawnMm || (sm ? Math.round(sm.hU * 25.4 / 96) : 0);
+            body.push(h('p', {}, '✓ ' + W.svgName),
+              h('p', {}, `${t('scaleAsk')} ${Math.round(num(W.heightCm, 0) * 10)} mm. ${t('scaleOk')}`),
+              h('div', { class: 'cards' },
+                choice(t('acceptScale'), false, () => { renderPanel(); }),
+                ...[[1, '1:1'], [10, '1:10'], [20, '1:20']].map(([k, label]) => choice(`${label} (${mm * k} mm)`, false, () => { W.heightCm = (mm * k) / 10; changed(); renderPanel(); }))));
+          } else if (W.mode === 'pdf') {
+            body.push(h('p', {}, '✓ ' + W.pdfName), h('p', { class: 'muted' }, t('pdfNote')), field(t('pieces'), numPieces()));
+          }
+          body.push(h('p', { class: 'muted' }, t('fileStays')));
+        }
+        if (svgError) body.push(h('p', { class: 'err' }, svgError));
+      } else if (step === 'profile') {
+        const fams = ['channel', 'milled', 'lightbox'].filter((f) => o.profiles.some((p) => p.family === f));
+        body.push(h('div', { class: 'cards' }, ...fams.map((f) => choice(t('fam_' + f), W.family === f, () => { W.family = f; renderPanel(); }))));
+        body.push(h('div', { class: 'cards profiles' }, ...o.profiles.filter((p) => p.family === W.family).map((p) => {
+          const b = h('button', { type: 'button', class: 'opt prof' + (W.profileId === p.id ? ' on' : '') },
+            h('span', { class: 'chip' }, swatch(colorOf(o.materials, p.faceMaterial) || '#ddd'), swatch(colorOf(o.materials, p.sideMaterial) || '#999')),
+            h('strong', {}, p.name), h('span', { class: 'muted' }, p.description));
+          b.addEventListener('click', () => {
+            W.profileId = p.id; W.family = p.family; W.type = p.type; W.faceMaterial = p.faceMaterial; W.sideMaterial = p.sideMaterial; W.depthCm = p.depthCm;
+            W.lightColor = p.type === 'flat_letters' ? null : (W.lightColor || p.defaultLight || null);
+            if (!/^acrylic/.test(p.faceMaterial)) W.faceRal = null;
+            changed(); renderPanel();
+          });
           return b;
         })));
-        if (isLetters()) {
-          const txt = h('input', { maxlength: 40, value: W.text, placeholder: 'AB' });
-          const count = h('p', { class: 'muted' }, `${t('letters')}: ${lettersCount()}`);
-          txt.addEventListener('input', () => {
-            W.text = txt.value.slice(0, 40);
-            count.textContent = `${t('letters')}: ${lettersCount()}`;
-            changed();
-          });
-          body.push(field(t('yourText'), txt), field(t('font'), selectOf('font', o.fonts)), count);
-        } else body.push(h('p', { class: 'muted' }, t('lightboxNote')));
       } else if (step === 'size') {
-        if (isLetters()) body.push(field(t('heightCm'), numInput('heightCm', 2)));
-        else body.push(field(t('widthCm'), numInput('widthCm', 10)), field(t('lbHeightCm'), numInput('lbHeightCm', 10)));
-        body.push(field(t('depthCm'), numInput('depthCm', 0.5)), field(t('quantity'), numInput('quantity', 1, 1)));
-      } else if (step === 'material') {
-        body.push(field(t('faceMaterial'), selectOf('faceMaterial', o.materials)), field(t('sideMaterial'), selectOf('sideMaterial', o.materials)),
-          checkbox('painted', t('painted')));
+        if (isLetters()) body.push(h('label', {}, t('heightMm')), todoOr(W.heightCm, 'size'), numMm('heightCm', 20, [200, 400, 600, 800, 1000]));
+        else body.push(h('label', {}, t('widthMm')), numMm('widthCm', 100, [600, 1000, 1500, 2000]), h('label', {}, t('lbHeightMm')), numMm('lbHeightCm', 100, [300, 500, 800, 1000]));
+        body.push(h('label', {}, t('depthMm')), numMm('depthCm', 5, [30, 50, 70, 100, 150]), field(t('sets'), qtyStepper()));
+      } else if (step === 'housing') {
+        body.push(field(t('sideMaterial'), selectOf('sideMaterial', o.materials)), h('label', {}, t('housingColour')), todoOr(W.housingRal, 'housing'),
+          ralPicker(W.housingRal, (c) => { W.housingRal = c; changed(); }));
+      } else if (step === 'front') {
+        if (!faceAcrylic()) body.push(h('p', { class: 'muted' }, t('noSeparateFace')));
+        else body.push(field(t('faceMaterial'), selectOf('faceMaterial', o.materials.filter((m) => /^acrylic/.test(m.key)), renderPanel)), h('label', {}, t('faceColour')), todoOr(W.faceRal, 'front'),
+          ralPicker(W.faceRal, (c) => { W.faceRal = c; changed(); }));
       } else if (step === 'light') {
         if (!isLit()) body.push(h('p', { class: 'muted' }, t('noLight')));
-        else body.push(h('div', { class: 'cards' }, ...o.lightColors.map((l) => {
-          const b = h('button', { type: 'button', class: 'opt' + (W.lightColor === l.key ? ' on' : '') }, swatch(l.color), ' ', l.label);
-          b.addEventListener('click', () => { W.lightColor = l.key; night = true; changed(); renderPanel(); syncNight(); });
-          return b;
-        })));
+        else body.push(h('label', {}, t('lightColor')), todoOr(W.lightColor, 'light'),
+          h('div', { class: 'cards' }, ...o.lightColors.map((l) => choice([swatch(l.color), ' ' + l.label], W.lightColor === l.key, () => { W.lightColor = l.key; night = true; changed(); renderPanel(); }))),
+          h('label', {}, t('lighting')),
+          choice(night ? t('ledOn') : t('ledOff'), night, () => { night = !night; syncNight(); if (pv) pv.update({ ...previewSpec(), keepCamera: true }); renderPanel(); }));
       } else if (step === 'mounting') {
-        body.push(field(t('mounting'), selectOf('mounting', o.mountingOptions)), checkbox('installation', t('installation')));
+        body.push(h('label', {}, t('mounting')), todoOr(W.mounting, 'mounting'),
+          h('div', { class: 'cards' }, ...o.mountingOptions.map((m) => choice(m.label, W.mounting === m.key, () => { W.mounting = m.key; changed(); renderPanel(); }))));
+        if (W.mounting === 'beam') {
+          body.push(h('label', {}, t('beamSection')),
+            h('div', { class: 'cards' }, ...[20, 30, 40, 50, 60, 80].map((n) => choice(String(n), W.beamMm === n, () => { W.beamMm = n; changed(); renderPanel(); }))),
+            h('label', {}, t('beamColour')),
+            ralPicker(W.beamRal, (c) => { W.beamRal = c; changed(); }, [{ value: 'letter', label: t('asLetter') }]));
+        }
+        body.push(checkbox('installation', t('installation')));
       } else {
-        const title = h('input', { maxlength: 150, value: W.title, placeholder: t('quoteTitle') });
-        title.addEventListener('input', () => { W.title = title.value; save(); });
+        const m = missing();
         if (o.showEstimate) body.push(estimateTable());
         else body.push(h('p', { class: 'muted' }, t('noEstimate')));
-        if (!isStaff()) {
-          body.push(h('p', { class: 'err', role: 'alert' }), field(t('quoteTitle'), title),
-            h('button', { type: 'button', onclick: withErr(async () => {
-              const q = await api('POST', '/api/quotes', { title: W.title || (isLetters() ? W.text : t(W.type)) || t(W.type), description: '', calc: input() });
-              localStorage.removeItem(storeKey);
-              go('#/quotes/' + q.id);
-            }) }, t('requestWithEstimate')), ' ');
-        }
-        body.push(h('button', { type: 'button', class: 'secondary', onclick: printSpec }, t('specSheet')), ' ',
-          h('button', { type: 'button', class: 'secondary', onclick: () => {
-            Object.assign(W, defaults); localStorage.removeItem(storeKey); changed(); renderStepper(); renderPanel();
-          } }, t('reset')));
+        body.push(field(t('cable'), h('div', { class: 'cards' },
+          choice(t('cableStd'), W.cable === 'standard', () => { W.cable = 'standard'; changed(); renderPanel(); }),
+          choice(t('cableCustom'), W.cable === 'custom', () => { W.cable = 'custom'; changed(); renderPanel(); }))));
+        const rem = h('textarea', { rows: 3, maxlength: 1500, placeholder: t('remarksPh') });
+        rem.value = W.remarks;
+        rem.addEventListener('input', () => { W.remarks = rem.value; save(); });
+        body.push(field(t('remarks'), rem), h('p', { class: 'err', role: 'alert' }));
+        if (m.length) body.push(h('p', { class: 'todo-box' }, `${t('stillToChoose')}: ${m.map((x) => x[1]).join(', ')}`));
+        if (!isStaff()) body.push(requestButton(m));
       }
-      const nav = h('div', { class: 'row wz-nav' },
-        h('button', { type: 'button', class: 'secondary', disabled: W.step === 0, onclick: () => go_(W.step - 1) }, t('backBtn')),
-        W.step < STEPS.length - 1 ? h('button', { type: 'button', onclick: () => go_(W.step + 1) }, t('next') + ' › ') : '');
-      panel.replaceChildren(h('h3', {}, `${W.step + 1}/${STEPS.length} · ${t('step_' + step)}`), ...body, nav);
+      panel.replaceChildren(h('p', { class: 'muted' }, `${t('step')} ${W.step + 1}/${STEPS.length}`), h('h3', {}, t('step_' + step)), ...body, navRow());
     }
+    const todoOr = (v, stepKey) => (v ? '' : todoTag(stepKey));
+    const numPieces = () => { const i = h('input', { type: 'number', min: 1, max: 500, value: W.pieces }); i.addEventListener('input', () => { W.pieces = Math.max(1, Math.round(Number(i.value) || 1)); changed(); }); return i; };
+    const qtyStepper = () => {
+      const i = h('input', { type: 'number', min: 1, max: 1000, value: W.quantity });
+      const set = (n) => { W.quantity = Math.min(1000, Math.max(1, Math.round(n) || 1)); i.value = W.quantity; changed(); };
+      i.addEventListener('input', () => set(Number(i.value)));
+      return h('div', { class: 'row' }, h('button', { type: 'button', class: 'secondary', onclick: () => set(W.quantity - 1) }, '−'), i, h('button', { type: 'button', class: 'secondary', onclick: () => set(W.quantity + 1) }, '+'));
+    };
+    const requestButton = (m) => h('button', { type: 'button', disabled: m.length > 0, onclick: withErr(async () => {
+      const lines = specRows().map(([k, v]) => `${k}: ${v}`).join('\n');
+      let title = (W.designName || (W.mode === 'text' && isLetters() ? W.text : '') || '').trim().slice(0, 150);
+      if (title.length < 3) title = t(W.type);
+      const q = await api('POST', '/api/quotes', { title, description: (W.remarks ? W.remarks + '\n\n' : '') + lines, calc: input() });
+      const attach = async (blob, name) => { const fd = new FormData(); fd.append('file', blob, name); await api('POST', `/api/quotes/${q.id}/files`, fd, true); };
+      if (W.mode === 'svg' && W.svgText) await attach(new Blob([W.svgText], { type: 'image/svg+xml' }), (W.svgName || 'design.svg').replace(/[^\w.\- ]/g, '_'));
+      if (W.mode === 'pdf' && pdfFile) await attach(pdfFile, W.pdfName.replace(/[^\w.\- ]/g, '_'));
+      localStorage.removeItem(storeKey);
+      go('#/quotes/' + q.id);
+    }) }, o.instantQuotes && o.showEstimate ? t('orderNow') : t('requestWithEstimate'));
+    const navRow = () => h('div', { class: 'row wz-nav' },
+      h('button', { type: 'button', class: 'secondary', disabled: W.step === 0, onclick: () => go_(W.step - 1) }, t('backBtn')),
+      W.step < STEPS.length - 1 ? h('button', { type: 'button', onclick: () => go_(W.step + 1) }, `${t('next')}: ${t('step_' + STEPS[W.step + 1])}`) : '');
     function go_(i) { W.step = Math.min(Math.max(i, 0), STEPS.length - 1); save(); renderStepper(); renderPanel(); }
     function renderStepper() {
+      const m = missing().map((x) => x[0]);
       stepper.replaceChildren(...STEPS.map((s, i) => {
-        const b = h('button', { type: 'button', role: 'tab', class: 'wz-step' + (i === W.step ? ' on' : i < W.step ? ' done' : '') },
-          `${i + 1}. ${t('step_' + s)}`);
+        const b = h('button', { type: 'button', role: 'tab', class: 'wz-step' + (i === W.step ? ' on' : s !== 'quote' && s !== 'profile' && !m.includes(s) && i < W.step ? ' done' : '') }, `${i + 1}. ${t('step_' + s)}`);
         b.addEventListener('click', () => go_(i));
         return b;
       }));
     }
 
     function estimateTable() {
+      if (!sizeReady()) return h('p', { class: 'muted' }, t('needSizeForPrice'));
       if (estError) return h('p', { class: 'err' }, estError);
       if (!E) return h('p', { class: 'muted' }, '…');
       const rows = [];
@@ -438,28 +618,49 @@
         for (const b of E.breakdown) rows.push(line(t(b.key), money(b.cents, E.currency)));
         rows.push(line(t('cost'), money(E.costCents, E.currency), 'total'), line(t('margin'), E.marginPercent + '%'));
       }
+      if (E.discountPercent) rows.push(line(t('yourDiscount'), E.discountPercent + '%'));
       rows.push(line(t('excVat'), money(E.sellCents, E.currency), 'total'), line(t('vat'), money(E.vatCents, E.currency)),
         line(t('incVat'), money(E.totalInclVatCents, E.currency), 'total'));
       return h('div', {}, h('table', {}, h('tbody', {}, ...rows)), E.minimumApplied ? h('p', { class: 'muted' }, t('minApplied')) : '');
     }
 
     function specRows() {
-      const r = [[t('signType'), t(W.type)]];
-      if (isLetters()) r.push([t('yourText'), W.text || '—'], [t('font'), labelOf(o.fonts, W.font)], [t('letters'), lettersCount()],
-        [t('heightCm'), num(W.heightCm, 30)]);
-      else r.push([t('widthCm'), num(W.widthCm, 100)], [t('lbHeightCm'), num(W.lbHeightCm, 50)]);
-      r.push([t('depthCm'), num(W.depthCm, 5)], [t('quantity'), Math.max(1, Math.round(num(W.quantity, 1)))],
-        [t('faceMaterial'), labelOf(o.materials, W.faceMaterial)], [t('sideMaterial'), labelOf(o.materials, W.sideMaterial)],
-        [t('painted'), W.painted ? '✓' : '—'],
-        [t('lightColor'), isLit() ? labelOf(o.lightColors, W.lightColor) : '—'],
-        [t('mounting'), labelOf(o.mountingOptions, W.mounting)], [t('installation'), W.installation ? '✓' : '—']);
-      if (E && E.approx) r.push([t('overallSize'), `${E.approx.widthCm} × ${E.approx.heightCm} cm`]);
+      const p = profileOf(W.profileId);
+      const r = [[t('profile'), p ? p.name : t(W.type)]];
+      if (isLetters()) {
+        if (W.mode === 'text') r.push([t('yourText'), W.text || '—'], [t('font'), labelOf(o.fonts, W.font)]);
+        else r.push([t('uploadDesign'), W.svgName || W.pdfName || '—']);
+        r.push([t('letters'), lettersCount()], [t('heightMm'), W.heightCm ? Math.round(W.heightCm * 10) : t('stillToChoose')]);
+      } else r.push([t('widthMm'), W.widthCm ? Math.round(W.widthCm * 10) : t('stillToChoose')], [t('lbHeightMm'), W.lbHeightCm ? Math.round(W.lbHeightCm * 10) : t('stillToChoose')]);
+      r.push([t('depthMm'), Math.round(num(W.depthCm, 5) * 10)], [t('sets'), Math.max(1, Math.round(num(W.quantity, 1)))],
+        [t('sideMaterial'), labelOf(o.materials, W.sideMaterial)], [t('housingColour'), W.housingRal ? 'RAL ' + W.housingRal : t('stillToChoose')]);
+      if (faceAcrylic()) r.push([t('faceColour'), W.faceRal ? 'RAL ' + W.faceRal : t('stillToChoose')]);
+      if (isLit()) r.push([t('lightColor'), W.lightColor ? labelOf(o.lightColors, W.lightColor) : t('stillToChoose')]);
+      r.push([t('mounting'), W.mounting ? labelOf(o.mountingOptions, W.mounting) + (W.mounting === 'beam' ? ` ${W.beamMm} mm, ${W.beamRal === 'letter' ? t('asLetter') : 'RAL ' + W.beamRal}` : '') : t('stillToChoose')],
+        [t('installation'), W.installation ? '✓' : '—'], [t('cable'), W.cable === 'custom' ? t('cableCustom') : t('cableStd')]);
+      const ps = pv && pv.last && W.mode !== 'pdf' && sizeReady() ? pv.size : null; // measured from the 3D model when available
+      if (ps && ps.wCm > 0) r.push([t('overallSize'), `${Math.round(ps.wCm * 10)} × ${Math.round(ps.hCm * 10)} mm`]);
+      else if (E && E.approx) r.push([t('overallSize'), `${E.approx.widthCm * 10} × ${E.approx.heightCm * 10} mm`]);
+      if (E && E.weightKg) r.push([t('weight'), `${E.weightKg} kg`]);
       if (E && o.showEstimate) r.push([t('excVat'), money(E.sellCents, E.currency)], [t('incVat'), money(E.totalInclVatCents, E.currency)]);
       return r;
     }
     function renderSummary() {
-      summary.replaceChildren(h('h3', {}, t('summary')),
-        h('table', {}, h('tbody', {}, ...specRows().map(([k, v]) => h('tr', {}, h('td', { class: 'muted' }, k), h('td', {}, String(v)))))));
+      const todo = { [t('stillToChoose')]: true };
+      const stepFor = (label) => ({ [t('heightMm')]: 'size', [t('widthMm')]: 'size', [t('lbHeightMm')]: 'size', [t('housingColour')]: 'housing', [t('faceColour')]: 'front', [t('lightColor')]: 'light', [t('mounting')]: 'mounting' })[label];
+      const priceBox = o.showEstimate && E ? h('div', { class: 'price-box' }, h('div', { class: 'big' }, money(E.sellCents, E.currency)), h('div', { class: 'muted' }, `${t('excVat')} · ${money(E.totalInclVatCents, E.currency)} ${t('incVat')}`),
+        E.discountPercent ? h('div', { class: 'muted' }, `${t('yourDiscount')}: ${E.discountPercent}%`) : '') : '';
+      summary.replaceChildren(h('h3', {}, t('summary')), priceBox,
+        h('table', {}, h('tbody', {}, ...specRows().map(([k, v]) => h('tr', {}, h('td', { class: 'muted' }, k),
+          h('td', {}, todo[v] && stepFor(k) ? todoTag(stepFor(k)) : String(v)))))));
+    }
+    function renderBar() {
+      const m = missing();
+      bar.replaceChildren(
+        m.length ? h('span', { class: 'todo-box' }, `${t('stillToChoose')}: ${m.map((x) => x[1]).join(', ')}`) : h('span', { class: 'muted' }, '✓ ' + t('allChosen')),
+        h('button', { type: 'button', class: 'secondary', onclick: printSpec }, t('specSheet')),
+        h('button', { type: 'button', class: 'secondary', onclick: () => { Object.assign(W, sanitize({})); pdfFile = null; localStorage.removeItem(storeKey); E = null; renderAll(); if (pv) pv.update(previewSpec()); } }, t('reset')));
+      renderStepper();
     }
 
     function printSpec() {
@@ -473,28 +674,120 @@
       window.print();
     }
 
-    // ----- preview controls -----
+    // ----- saved designs -----
+    async function saveDesign() {
+      const name = (W.designName || '').trim() || (W.mode === 'text' && W.text) || t(W.type);
+      W.designName = name;
+      const { svgText, ...spec } = W;
+      const body = { name: name.slice(0, 100), spec, svgText: W.mode === 'svg' ? W.svgText : null };
+      if (W.designId) await api('PUT', '/api/designs/' + W.designId, body);
+      else W.designId = (await api('POST', '/api/designs', body)).id;
+      save(); await loadDesigns();
+    }
+    async function loadDesigns() {
+      try { designs = await api('GET', '/api/designs'); } catch { designs = []; }
+      designsEl.replaceChildren(h('h3', {}, t('myDesigns')),
+        designs.length ? table([[t('name'), (d) => d.name], [t('updated'), (d) => new Date(d.updatedAt.replace(' ', 'T') + 'Z').toLocaleString(state.lang)],
+          ['', (d) => h('span', { class: 'row' },
+            h('button', { type: 'button', class: 'secondary', onclick: () => go('#/calculator/' + d.id) }, t('open')),
+            h('button', { type: 'button', class: 'secondary', onclick: withErr(async () => { await api('DELETE', '/api/designs/' + d.id); if (W.designId === d.id) W.designId = null; await loadDesigns(); }) }, t('delete')))]], designs)
+          : h('p', { class: 'muted' }, t('noDesigns')));
+    }
+
+    // ----- preview controls and header -----
     const dayBtn = h('button', { type: 'button', class: 'secondary' });
     const syncNight = () => { dayBtn.textContent = night ? t('night') : t('day'); };
-    dayBtn.addEventListener('click', () => { night = !night; syncNight(); if (pv) pv.update({ ...previewSpec(), keepCamera: true }); });
+    dayBtn.addEventListener('click', () => { night = !night; syncNight(); if (pv) pv.update({ ...previewSpec(), keepCamera: true }); if (STEPS[W.step] === 'light') renderPanel(); });
     syncNight();
     const viewBtn = (v, label) => h('button', { type: 'button', class: 'secondary', onclick: () => pv && pv.view(v) }, label);
-    const tools = h('div', { class: 'row wz-tools' }, viewBtn('front', t('front')), viewBtn('side', t('sideView')), viewBtn('back', t('backView')), dayBtn, stamp);
+    const tools = h('div', { class: 'row wz-tools' }, viewBtn('front', t('front')), viewBtn('side', t('sideView')), viewBtn('back', t('backView')), viewBtn('persp', t('view3d')), dayBtn);
+    const nameInput = h('input', { placeholder: t('designName'), maxlength: 100, value: W.designName });
+    nameInput.addEventListener('input', () => { W.designName = nameInput.value; save(); });
+    const header = h('div', { class: 'row wz-head' }, h('h2', {}, t('calculator')), stamp, nameInput,
+      h('button', { type: 'button', onclick: withErr(saveDesign) }, t('save')),
+      h('button', { type: 'button', class: 'secondary', onclick: withErr(async () => {
+        await saveDesign();
+        const url = location.origin + location.pathname + '#/calculator/' + W.designId;
+        try { await navigator.clipboard.writeText(url); stamp.textContent = t('linkCopied'); } catch { prompt(t('copyLink'), url); }
+      }) }, t('copyLink')),
+      h('button', { type: 'button', class: 'secondary', onclick: () => { W.designId = null; W.designName = ''; nameInput.value = ''; Object.assign(W, sanitize({})); pdfFile = null; localStorage.removeItem(storeKey); renderAll(); if (pv) pv.update(previewSpec()); } }, t('newProject')));
 
-    renderStepper(); renderPanel(); renderSummary(); save();
-    shell('calculator',
-      h('div', { class: 'top' }, h('h2', {}, t('calculator'))),
-      stepper,
-      h('div', { class: 'wz-grid' }, h('div', {}, h('div', { class: 'card' }, tools, previewEl), summary), panel));
+    function renderAll() { renderStepper(); renderPanel(); renderSummary(); renderBar(); save(); }
+    renderAll(); loadDesigns();
+    shell('calculator', header, h('p', { class: 'err', role: 'alert' }), stepper,
+      h('div', { class: 'wz-grid' }, h('div', {}, h('div', { class: 'card' }, tools, previewEl), summary, bar), panel), designsEl);
     state.cleanup = () => { clearTimeout(estTimer); if (pv) pv.dispose(); pv = null; };
 
     loadPreview3D().then((P) => {
       if (!previewEl.isConnected) return;
       previewEl.replaceChildren();
       pv = P.create(previewEl);
+      changed();
       return pv.update(previewSpec());
     }).catch((e) => { previewEl.replaceChildren(h('p', { class: 'err' }, e.message)); });
-    if (o.showEstimate) refreshEstimate();
+    refreshEstimate();
+  }
+
+  // ---------- Admin: per-customer pricing and profiles ----------
+  async function customersView() {
+    const list = await api('GET', '/api/admin/companies');
+    const box = h('div', {});
+    const fld = (label, el) => h('div', {}, h('label', {}, label), el);
+    const triple = (val) => { const s = h('select', {}, h('option', { value: '' }, t('useDefault')), h('option', { value: 'yes', selected: val === true }, t('yes')), h('option', { value: 'no', selected: val === false }, t('no'))); return s; };
+    const numF = (v, step) => h('input', { type: 'number', step: step || 'any', value: v === undefined ? '' : v, placeholder: t('useDefault') });
+    const open = (c) => {
+      const p = c.pricing || {};
+      const f = { discount: numF(p.discountPercent), margin: numF(p.marginPercent), min: numF(p.minimumOrderCents === undefined ? undefined : p.minimumOrderCents / 100), vat: numF(p.vatPercent),
+        show: triple(p.showPrice), instant: triple(p.instantQuotes), note: h('input', { maxlength: 500, value: p.note || '' }) };
+      const msg = h('p', { class: 'msg' });
+      const n = (el, m = 1) => (el.value === '' ? undefined : Number(el.value) * m);
+      const tri = (el) => (el.value === '' ? undefined : el.value === 'yes');
+      box.replaceChildren(h('div', { class: 'card' }, h('h3', {}, c.name), h('p', { class: 'muted' }, t('customerHelp')),
+        h('div', { class: 'grid2' }, fld(t('discountPct'), f.discount), fld(t('marginPct'), f.margin), fld(t('minOrderEur'), f.min), fld(t('vatPct'), f.vat),
+          fld(t('showPriceLbl'), f.show), fld(t('instantLbl'), f.instant)), fld(t('note'), f.note),
+        h('p', { class: 'err', role: 'alert' }), msg,
+        h('button', { onclick: withErr(async () => {
+          const body = { discountPercent: n(f.discount), marginPercent: n(f.margin), minimumOrderCents: n(f.min, 100) === undefined ? undefined : Math.round(n(f.min, 100)),
+            vatPercent: n(f.vat), showPrice: tri(f.show), instantQuotes: tri(f.instant), note: f.note.value || undefined };
+          for (const k of Object.keys(body)) if (body[k] === undefined) delete body[k];
+          await api('PUT', `/api/admin/companies/${c.id}/pricing`, body); c.pricing = body; msg.textContent = t('saved');
+        }) }, t('save')), ' ', h('button', { class: 'secondary', onclick: () => { box.replaceChildren(); } }, t('back'))));
+    };
+    const summarise = (p) => [p.discountPercent !== undefined ? `−${p.discountPercent}%` : '', p.marginPercent !== undefined ? `${t('marginPct')} ${p.marginPercent}` : '',
+      p.vatPercent !== undefined ? `${t('vatPct')} ${p.vatPercent}` : '', p.showPrice === false ? t('priceHidden') : ''].filter(Boolean).join(' · ') || '—';
+    shell('customers', h('div', { class: 'card' }, h('h2', {}, t('customersPricing')), table([[t('company'), (c) => c.name], [t('vat'), (c) => c.vatNumber || ''],
+      [t('specialTerms'), (c) => summarise(c.pricing || {})], ['', (c) => h('button', { onclick: () => open(c) }, t('edit'))]], list)), box);
+  }
+
+  async function profilesView() {
+    const [list, cfg] = await Promise.all([api('GET', '/api/admin/profiles'), api('GET', '/api/calculator/config')]);
+    const box = h('div', {});
+    const matOpts = Object.entries(cfg.materials).map(([k, m]) => ({ key: k, label: m.label }));
+    const lightOpts = [{ key: '', label: '—' }, ...Object.entries(cfg.lightColors).map(([k, l]) => ({ key: k, label: l.label }))];
+    const sel = (opts, val) => h('select', {}, ...opts.map((x) => h('option', { value: x.key, selected: x.key === val }, x.label)));
+    const edit = (p) => {
+      p = p || { family: 'channel', name: '', description: '', type: 'led_letters', faceMaterial: matOpts[0].key, sideMaterial: matOpts[0].key, depthCm: 5, defaultLight: '', priceAdjustPercent: 0, active: true, sortOrder: 99 };
+      const f = { family: sel(['channel', 'milled', 'lightbox'].map((k) => ({ key: k, label: t('fam_' + k) })), p.family), name: h('input', { value: p.name, maxlength: 60 }),
+        description: h('input', { value: p.description, maxlength: 200 }), type: sel(['led_letters', 'flat_letters', 'lightbox'].map((k) => ({ key: k, label: t(k) })), p.type),
+        face: sel(matOpts, p.faceMaterial), side: sel(matOpts, p.sideMaterial), depth: h('input', { type: 'number', step: 'any', value: p.depthCm * 10 }),
+        light: sel(lightOpts, p.defaultLight || ''), adjust: h('input', { type: 'number', step: 'any', value: p.priceAdjustPercent }), sort: h('input', { type: 'number', value: p.sortOrder }),
+        active: h('input', { type: 'checkbox', checked: p.active }) };
+      box.replaceChildren(h('div', { class: 'card' }, h('h3', {}, p.id ? p.name : t('newProfile')),
+        h('div', { class: 'grid2' }, field(t('family'), f.family), field(t('name'), f.name), field(t('description'), f.description), field(t('signType'), f.type),
+          field(t('faceMaterial'), f.face), field(t('sideMaterial'), f.side), field(t('depthMm'), f.depth), field(t('defaultLight'), f.light),
+          field(t('priceAdjust'), f.adjust), field(t('sortOrder'), f.sort)), h('label', { class: 'check' }, f.active, ' ', t('active')),
+        h('p', { class: 'err', role: 'alert' }),
+        h('button', { onclick: withErr(async () => {
+          const body = { family: f.family.value, name: f.name.value, description: f.description.value, type: f.type.value, faceMaterial: f.face.value, sideMaterial: f.side.value,
+            depthCm: Number(f.depth.value) / 10, defaultLight: f.light.value || null, priceAdjustPercent: Number(f.adjust.value) || 0, active: f.active.checked, sortOrder: Number(f.sort.value) || 0 };
+          if (p.id) await api('PUT', '/api/admin/profiles/' + p.id, body); else await api('POST', '/api/admin/profiles', body);
+          route();
+        }) }, t('save')), ' ',
+        p.id ? h('button', { class: 'danger', onclick: withErr(async () => { if (confirm(t('confirmDelete'))) { await api('DELETE', '/api/admin/profiles/' + p.id); route(); } }) }, t('delete')) : ''));
+    };
+    shell('profiles', h('div', { class: 'card' }, h('div', { class: 'row' }, h('h2', {}, t('profiles')), h('button', { onclick: () => edit() }, t('newProfile'))),
+      table([[t('family'), (p) => t('fam_' + p.family)], [t('name'), (p) => p.name], [t('signType'), (p) => t(p.type)], [t('priceAdjust'), (p) => p.priceAdjustPercent + '%'],
+        [t('active'), (p) => (p.active ? '✓' : '—')], ['', (p) => h('button', { class: 'secondary', onclick: () => edit(p) }, t('edit'))]], list)), box);
   }
 
   async function pricingView() {
@@ -525,7 +818,7 @@
       if (PUBLIC[name]) return go('#/dashboard');
       const views = { dashboard: dashboardView, quotes: () => (id ? quoteDetailView(id) : quotesView()),
         orders: () => (id ? orderDetailView(id) : ordersView()), invoices: invoicesView, admin: adminView,
-        calculator: calculatorView, pricing: pricingView };
+        calculator: () => calculatorView(id), pricing: pricingView, customers: customersView, profiles: profilesView };
       await (views[name] || dashboardView)();
     } catch (e) {
       mount(h('div', { class: 'card login' }, h('p', { class: 'err' }, e.message), h('a', { href: '#/dashboard' }, t('back'))));
