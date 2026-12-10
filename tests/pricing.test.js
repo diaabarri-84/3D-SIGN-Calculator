@@ -1,4 +1,4 @@
-'use strict';
+﻿'use strict';
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const os = require('os');
@@ -24,7 +24,7 @@ test('LED letters: sums lines, applies margin, minimum and VAT', () => {
   assert.ok(e.breakdown.some((l) => l.key === 'led'));
   assert.ok(e.breakdown.some((l) => l.key === 'power_supply'));
   assert.equal(e.sellCents, Math.max(Math.round(e.costCents * 1.4), DEFAULT_CONFIG.minimumOrderCents));
-  assert.equal(e.totalInclVatCents, e.sellCents + Math.round(e.sellCents * 0.21));
+  assert.equal(e.totalInclVatCents, e.sellCents + Math.round(e.sellCents * DEFAULT_CONFIG.vatPercent / 100));
 });
 
 test('flat letters have no LED or power supply lines', () => {

@@ -1,4 +1,4 @@
-'use strict';
+﻿'use strict';
 // Pricing engine for 3D signs. Pure functions: no DB, no I/O, fully unit-testable.
 // ALL numbers in DEFAULT_CONFIG are PLACEHOLDERS so the system works out of the box.
 // Replace them with your real material prices, labour rate and margin (Calculator > Settings, admin only).
@@ -8,7 +8,7 @@ const TYPES = ['led_letters', 'flat_letters', 'lightbox'];
 
 const DEFAULT_CONFIG = {
   currency: 'EUR',
-  vatPercent: 21,
+  vatPercent: 25,
   marginPercent: 40,          // sell price = cost x (1 + margin)
   minimumOrderCents: 15000,   // never sell below this (excl. VAT)
   wasteFactor: 1.15,          // material offcuts
