@@ -1,6 +1,6 @@
-﻿'use strict';
+'use strict';
 // Pricing engine for 3D signs. Pure functions: no DB, no I/O, fully unit-testable.
-// ALL numbers in DEFAULT_CONFIG are PLACEHOLDERS so the system works out of the box.
+// ALL numbers in DEFAULT_CONFIG are rough SEK estimates (not real prices) so the system works out of the box.
 // Replace them with your real material prices, labour rate and margin (Calculator > Settings, admin only).
 const { z } = require('zod');
 
@@ -10,48 +10,48 @@ const DEFAULT_CONFIG = {
   currency: 'SEK',
   vatPercent: 25,
   marginPercent: 40,          // sell price = cost x (1 + margin)
-  minimumOrderCents: 15000,   // never sell below this (excl. VAT)
+  minimumOrderCents: 150000,   // never sell below this (excl. VAT)
   wasteFactor: 1.15,          // material offcuts
   customersSeeEstimate: true, // false = customers only submit; staff see the price
   instantQuotes: true,        // true = a quote made from the calculator is priced at once, so the customer can accept without waiting
   geometry: { widthFactor: 0.65, fillFactor: 0.55, perimeterFactor: 4.5 }, // average-letter approximations
   materials: {
-    acrylic_3: { label: 'Acrylic 3 mm', costPerM2Cents: 6500, color: '#f4f4f4', thicknessMm: 3, densityKgM3: 1180 },
-    acrylic_5: { label: 'Acrylic 5 mm', costPerM2Cents: 9500, color: '#f4f4f4', thicknessMm: 5, densityKgM3: 1180 },
-    acrylic_10: { label: 'Acrylic 10 mm', costPerM2Cents: 17000, color: '#f4f4f4', thicknessMm: 10, densityKgM3: 1180 },
-    pvc_10: { label: 'PVC foam 10 mm', costPerM2Cents: 4500, color: '#ffffff', thicknessMm: 10, densityKgM3: 600 },
-    aluminium_2: { label: 'Aluminium 2 mm', costPerM2Cents: 11000, color: '#b8bec6', thicknessMm: 2, densityKgM3: 2700 },
-    stainless_15: { label: 'Stainless steel 1.5 mm', costPerM2Cents: 24000, color: '#9aa0a8', thicknessMm: 1.5, densityKgM3: 7900 },
+    acrylic_3: { label: 'Acrylic 3 mm', costPerM2Cents: 70000, color: '#f4f4f4', thicknessMm: 3, densityKgM3: 1180 },
+    acrylic_5: { label: 'Acrylic 5 mm', costPerM2Cents: 100000, color: '#f4f4f4', thicknessMm: 5, densityKgM3: 1180 },
+    acrylic_10: { label: 'Acrylic 10 mm', costPerM2Cents: 180000, color: '#f4f4f4', thicknessMm: 10, densityKgM3: 1180 },
+    pvc_10: { label: 'PVC foam 10 mm', costPerM2Cents: 50000, color: '#ffffff', thicknessMm: 10, densityKgM3: 600 },
+    aluminium_2: { label: 'Aluminium 2 mm', costPerM2Cents: 120000, color: '#b8bec6', thicknessMm: 2, densityKgM3: 2700 },
+    stainless_15: { label: 'Stainless steel 1.5 mm', costPerM2Cents: 260000, color: '#9aa0a8', thicknessMm: 1.5, densityKgM3: 7900 },
   },
   lightColors: {
     warm_white: { label: 'Warm white 3000K', color: '#ffd9a0', extraPerModuleCents: 0 },
     cool_white: { label: 'Cool white 6500K', color: '#e8f1ff', extraPerModuleCents: 0 },
-    red: { label: 'Red', color: '#ff3030', extraPerModuleCents: 15 },
-    blue: { label: 'Blue', color: '#3a6bff', extraPerModuleCents: 15 },
-    rgb: { label: 'RGB colour changing', color: '#d070ff', extraPerModuleCents: 90 },
+    red: { label: 'Red', color: '#ff3030', extraPerModuleCents: 200 },
+    blue: { label: 'Blue', color: '#3a6bff', extraPerModuleCents: 200 },
+    rgb: { label: 'RGB colour changing', color: '#d070ff', extraPerModuleCents: 1000 },
   },
   mountingOptions: {
     none: { label: 'No mounting hardware', perLetterCents: 0, perLightboxCents: 0 },
-    pins: { label: 'Pins on a template (wall)', perLetterCents: 400, perLightboxCents: 2500 },
-    spacers: { label: 'Spacers (stand-off)', perLetterCents: 900, perLightboxCents: 6000 },
-    raceway: { label: 'Raceway / mounting rail', perLetterCents: 1400, perLightboxCents: 9000 },
-    beam: { label: 'On a beam', perLetterCents: 1100, perLightboxCents: 7000 },
-    ladder_frame: { label: 'Ladder frame', perLetterCents: 1700, perLightboxCents: 11000 },
-    letter_frame: { label: 'Letter frame', perLetterCents: 2200, perLightboxCents: 14000 },
+    pins: { label: 'Pins on a template (wall)', perLetterCents: 4500, perLightboxCents: 27000 },
+    spacers: { label: 'Spacers (stand-off)', perLetterCents: 10000, perLightboxCents: 65000 },
+    raceway: { label: 'Raceway / mounting rail', perLetterCents: 15000, perLightboxCents: 100000 },
+    beam: { label: 'On a beam', perLetterCents: 12000, perLightboxCents: 75000 },
+    ladder_frame: { label: 'Ladder frame', perLetterCents: 19000, perLightboxCents: 120000 },
+    letter_frame: { label: 'Letter frame', perLetterCents: 24000, perLightboxCents: 150000 },
   },
-  backCostPerM2Cents: 4500,
-  paintCostPerM2Cents: 3500,
+  backCostPerM2Cents: 50000,
+  paintCostPerM2Cents: 40000,
   led: {
-    spacingCm: 8, moduleCostCents: 120, wattsPerModule: 0.72,
-    psuCostPerWattCents: 250, psuReserve: 1.2,
-    lightboxStripCostPerM2Cents: 4500, lightboxWattsPerM2: 40,
+    spacingCm: 8, moduleCostCents: 1200, wattsPerModule: 0.72,
+    psuCostPerWattCents: 2500, psuReserve: 1.2,
+    lightboxStripCostPerM2Cents: 50000, lightboxWattsPerM2: 40,
   },
   labor: {
-    ratePerHourCents: 5500, letterBaseHours: 0.4, letterHoursPer10cm: 0.12,
+    ratePerHourCents: 60000, letterBaseHours: 0.4, letterHoursPer10cm: 0.12,
     lightboxBaseHours: 2, lightboxHoursPerM2: 3,
   },
-  installation: { perLetterCents: 1500, lightboxCents: 12000 },
-  lightbox: { frameCostPerMeterCents: 1800, printCostPerM2Cents: 6500 },
+  installation: { perLetterCents: 20000, lightboxCents: 150000 },
+  lightbox: { frameCostPerMeterCents: 20000, printCostPerM2Cents: 70000 },
 };
 
 const money = z.number().int().min(0).max(100_000_000);
