@@ -67,6 +67,16 @@ paths:
   /api/auth/me: { get: { summary: Current user, responses: { '200': { description: "{user}" }, '401': { $ref: '#/components/responses/Unauthorized' } } } }
   /api/auth/forgot: { post: { security: [], summary: Send reset token (always 202), responses: { '202': { description: ok } } } }
   /api/auth/reset: { post: { security: [], summary: Set new password with token, responses: { '204': { description: ok }, '400': { $ref: '#/components/responses/Invalid' } } } }
+  /api/calculator/options: { get: { summary: "Sign types, materials, VAT; showEstimate tells the UI whether to show prices", responses: { '200': { description: ok } } } }
+  /api/calculator/estimate:
+    post:
+      security: [{ cookieAuth: [], csrfHeader: [] }]
+      summary: "Estimate a 3D sign. Staff get cost + breakdown; customers get sell price and VAT only"
+      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [type, faceMaterial, sideMaterial], properties: { type: { type: string, enum: [led_letters, flat_letters, lightbox] }, quantity: { type: integer }, letters: { type: integer }, heightCm: { type: number }, widthCm: { type: number }, lightboxHeightCm: { type: number }, depthCm: { type: number }, faceMaterial: { type: string }, sideMaterial: { type: string }, painted: { type: boolean }, installation: { type: boolean } } } } } }
+      responses: { '200': { description: estimate }, '400': { $ref: '#/components/responses/Invalid' }, '403': { description: Estimates hidden from customers by configuration } }
+  /api/calculator/config:
+    get: { summary: "Admin: pricing configuration", responses: { '200': { description: config }, '403': { $ref: '#/components/responses/Forbidden' } } }
+    put: { security: [{ cookieAuth: [], csrfHeader: [] }], summary: "Admin: replace pricing configuration (validated)", responses: { '204': { description: saved }, '400': { $ref: '#/components/responses/Invalid' }, '403': { $ref: '#/components/responses/Forbidden' } } }
   /api/dashboard: { get: { summary: Counters and recent orders for the caller's scope, responses: { '200': { description: ok } } } }
   /api/quotes:
     get: { summary: List quotes (own company; staff see all), responses: { '200': { description: array of Quote, content: { application/json: { schema: { type: array, items: { $ref: '#/components/schemas/Quote' } } } } } } }

@@ -35,8 +35,13 @@ scripts/    seed.js, backup.sh
 .github/    CI/CD workflow
 ```
 
+## 3D sign calculator
+
+Built in: price illuminated LED letters, raised letters and lightboxes, then turn the result into a quote request. Admins set real prices in *Pricing settings*. **All default prices are placeholders.** See [docs/CALCULATOR.md](docs/CALCULATOR.md).
+
 ## Documentation
 
+- [3D sign calculator: formulas, calibration, access rules](docs/CALCULATOR.md)
 - [Architecture, UX analysis, security, testing, Git flow](docs/ARCHITECTURE.md)
 - [Database & ER diagram, backup/migration](docs/DATABASE.md)
 - [OpenAPI spec](docs/openapi.yaml) (open in Swagger Editor / Redoc)

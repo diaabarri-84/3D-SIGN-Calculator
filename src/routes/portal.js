@@ -5,6 +5,7 @@ const crypto = require('crypto');
 const express = require('express');
 const multer = require('multer');
 const { z, httpError, requireStaff, requireAdmin, isStaff, scope, validate } = require('../middleware');
+const pricing = require('../pricing');
 
 const STAGES = ['received', 'design', 'production', 'finishing', 'shipped', 'delivered'];
 const ALLOWED_EXT = { '.pdf': 'application/pdf', '.dxf': 'application/dxf', '.svg': 'image/svg+xml' };
@@ -13,6 +14,7 @@ const quoteCreate = z.object({
   title: z.string().trim().min(3).max(150),
   description: z.string().trim().max(5000).default(''),
   quantity: z.number().int().min(1).max(100000).default(1),
+  calc: pricing.inputSchema.optional(), // calculator inputs; the server recomputes the estimate itself
 });
 const priceSchema = z.object({ priceCents: z.number().int().min(0).max(100_000_000) });
 const messageSchema = z.object({ body: z.string().trim().min(1).max(4000) });
@@ -72,25 +74,72 @@ module.exports = function portalRoutes({ db, cfg, audit }) {
     });
   }));
 
+  // ---- 3D sign calculator ----
+  const getPricingConfig = () => {
+    const row = db.prepare("SELECT value FROM settings WHERE key = 'pricing'").get();
+    if (!row) return pricing.DEFAULT_CONFIG;
+    const parsed = pricing.configSchema.safeParse(JSON.parse(row.value));
+    return parsed.success ? parsed.data : pricing.DEFAULT_CONFIG;
+  };
+  const runEstimate = (input) => {
+    try { return pricing.estimate(input, getPricingConfig()); }
+    catch (e) {
+      if (e instanceof pricing.PricingError) throw httpError(400, e.message);
+      throw e;
+    }
+  };
+
+  r.get('/calculator/options', wrap((req, res) => {
+    const c = getPricingConfig();
+    res.json({
+      types: pricing.TYPES,
+      materials: Object.entries(c.materials).map(([key, m]) => ({ key, label: m.label })),
+      currency: c.currency, vatPercent: c.vatPercent,
+      showEstimate: isStaff(req.user) || c.customersSeeEstimate,
+    });
+  }));
+
+  r.post('/calculator/estimate', validate(pricing.inputSchema), wrap((req, res) => {
+    const c = getPricingConfig();
+    if (!isStaff(req.user) && !c.customersSeeEstimate) throw httpError(403, 'Estimates are provided by our team after you request a quote');
+    const e = runEstimate(req.body);
+    res.json(isStaff(req.user) ? e : pricing.publicView(e));
+  }));
+
+  r.get('/calculator/config', requireAdmin, wrap((_req, res) => res.json(getPricingConfig())));
+
+  r.put('/calculator/config', requireAdmin, validate(pricing.configSchema), wrap((req, res) => {
+    db.prepare("INSERT INTO settings (key, value, updated_at) VALUES ('pricing', ?, datetime('now')) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at")
+      .run(JSON.stringify(req.body));
+    audit(req, 'pricing.update', 'settings');
+    res.status(204).end();
+  }));
+
   // ---- Quotes ----
   r.get('/quotes', wrap((req, res) => {
     const s = scope(req.user);
-    res.json(db.prepare(`SELECT * FROM quotes WHERE ${s.sql} ORDER BY id DESC LIMIT 200`).all(...s.params).map(quoteDto));
+    res.json(db.prepare(`SELECT * FROM quotes WHERE ${s.sql} ORDER BY id DESC LIMIT 200`).all(...s.params).map((q) => quoteDto(q, isStaff(req.user))));
   }));
 
   r.post('/quotes', validate(quoteCreate), wrap((req, res) => {
     if (!req.user.company_id) throw httpError(400, 'User has no company');
     const b = req.body;
-    const id = db.prepare('INSERT INTO quotes (company_id, created_by, title, description, quantity) VALUES (?,?,?,?,?)')
-      .run(req.user.company_id, req.user.id, b.title, b.description, b.quantity).lastInsertRowid;
+    let calcJson = null, suggested = null;
+    if (b.calc) {
+      const e = runEstimate(b.calc);
+      calcJson = JSON.stringify(b.calc);
+      suggested = e.sellCents;
+    }
+    const id = db.prepare('INSERT INTO quotes (company_id, created_by, title, description, quantity, calc_json, suggested_price_cents) VALUES (?,?,?,?,?,?,?)')
+      .run(req.user.company_id, req.user.id, b.title, b.description, b.calc ? b.calc.quantity : b.quantity, calcJson, suggested).lastInsertRowid;
     audit(req, 'quote.create', 'quote', Number(id));
-    res.status(201).json(quoteDto(db.prepare('SELECT * FROM quotes WHERE id = ?').get(id)));
+    res.status(201).json(quoteDto(db.prepare('SELECT * FROM quotes WHERE id = ?').get(id), isStaff(req.user)));
   }));
 
   r.get('/quotes/:id', idParam, wrap((req, res) => {
     const q = loadQuote(req, req.id);
     const files = db.prepare('SELECT id, original_name, mime, size_bytes, created_at FROM quote_files WHERE quote_id = ?').all(q.id);
-    res.json({ ...quoteDto(q), files });
+    res.json({ ...quoteDto(q, isStaff(req.user)), files });
   }));
 
   // Staff sets/updates the price -> status "quoted".
@@ -99,7 +148,7 @@ module.exports = function portalRoutes({ db, cfg, audit }) {
     if (!['requested', 'quoted'].includes(q.status)) throw httpError(409, `Cannot price a quote in status ${q.status}`);
     db.prepare("UPDATE quotes SET price_cents = ?, status = 'quoted', updated_at = datetime('now') WHERE id = ?").run(req.body.priceCents, q.id);
     audit(req, 'quote.price', 'quote', q.id);
-    res.json(quoteDto(db.prepare('SELECT * FROM quotes WHERE id = ?').get(q.id)));
+    res.json(quoteDto(db.prepare('SELECT * FROM quotes WHERE id = ?').get(q.id), true));
   }));
 
   // Customer decision. Accepting creates the production order atomically.
@@ -248,9 +297,12 @@ module.exports = function portalRoutes({ db, cfg, audit }) {
   return r;
 };
 
-function quoteDto(q) {
-  return {
+function quoteDto(q, staff = false) {
+  const dto = {
     id: q.id, title: q.title, description: q.description, quantity: q.quantity, status: q.status,
     priceCents: q.price_cents, currency: q.currency, createdAt: q.created_at, updatedAt: q.updated_at,
+    calc: q.calc_json ? JSON.parse(q.calc_json) : null,
   };
+  if (staff) dto.suggestedPriceCents = q.suggested_price_cents; // the internal estimate is shown to staff only
+  return dto;
 }

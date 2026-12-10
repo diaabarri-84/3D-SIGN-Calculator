@@ -3,7 +3,8 @@
 // No inline scripts/styles are used, so the strict CSP set by the server applies.
 (() => {
   const root = document.getElementById('app');
-  const state = { user: null, csrf: null, brand: 'Client Portal', lang: localStorage.getItem('lang') || 'en', poll: null };
+  const validLang = (l) => (Object.prototype.hasOwnProperty.call(I18N, l) ? l : 'en');
+  const state = { user: null, csrf: null, brand: 'Client Portal', lang: validLang(localStorage.getItem('lang')), poll: null };
 
   const t = (k) => (I18N[state.lang] && I18N[state.lang][k]) || I18N.en[k] || k;
   const money = (c, cur = 'EUR') => (c == null ? '—' : new Intl.NumberFormat(state.lang, { style: 'currency', currency: cur }).format(c / 100));
@@ -59,6 +60,7 @@
     return sel;
   }
   function setLang(l) {
+    l = validLang(l);
     state.lang = l; localStorage.setItem('lang', l);
     document.documentElement.lang = l;
     document.documentElement.dir = RTL.includes(l) ? 'rtl' : 'ltr';
@@ -108,8 +110,8 @@
 
   // ---------- Shell ----------
   function shell(active, ...content) {
-    const links = [['dashboard', t('dashboard')], ['quotes', t('quotes')], ['orders', t('orders')], ['invoices', t('invoices')]];
-    if (state.user.role === 'admin') links.push(['admin', t('admin')]);
+    const links = [['dashboard', t('dashboard')], ['calculator', t('calculator')], ['quotes', t('quotes')], ['orders', t('orders')], ['invoices', t('invoices')]];
+    if (state.user.role === 'admin') links.push(['admin', t('admin')], ['pricing', t('pricingSettings')]);
     mount(h('div', { class: 'shell' },
       h('nav', { class: 'side' }, h('h1', {}, state.brand),
         ...links.map(([k, label]) => h('a', { href: '#/' + k, class: k === active ? 'active' : '' }, label))),
@@ -172,6 +174,10 @@
     const file = h('input', { type: 'file', accept: '.pdf,.dxf,.svg' });
     const price = h('input', { type: 'number', min: 0, step: '0.01' });
     const actions = [];
+    if (isStaff() && q.suggestedPriceCents != null) {
+      price.value = (q.suggestedPriceCents / 100).toFixed(2); // prefill with the calculator's suggestion
+      actions.push(h('p', {}, `${t('suggested')}: `, h('strong', {}, money(q.suggestedPriceCents, q.currency))));
+    }
     if (isStaff() && ['requested', 'quoted'].includes(q.status)) {
       actions.push(h('div', { class: 'row' }, field(t('setPrice'), price), h('button', { onclick: withErr(async () => {
         await api('PUT', `/api/quotes/${id}/price`, { priceCents: Math.round(Number(price.value) * 100) }); route();
@@ -241,6 +247,96 @@
         ['', (r) => h('button', { onclick: withErr(async () => { await api('POST', `/api/admin/users/${r.id}/approve`); route(); }) }, t('approve'))]], list)));
   }
 
+  // ---------- 3D sign calculator ----------
+  async function calculatorView() {
+    const o = await api('GET', '/api/calculator/options');
+    const num = (v) => (v === '' ? undefined : Number(v));
+    const f = {
+      type: h('select', {}, ...o.types.map((k) => h('option', { value: k }, t(k)))),
+      letters: h('input', { type: 'number', min: 1, step: 1, value: 10 }),
+      heightCm: h('input', { type: 'number', min: 2, step: 'any', value: 30 }),
+      widthCm: h('input', { type: 'number', min: 10, step: 'any', value: 100 }),
+      lbHeightCm: h('input', { type: 'number', min: 10, step: 'any', value: 50 }),
+      depthCm: h('input', { type: 'number', min: 0.5, step: 'any', value: 5 }),
+      quantity: h('input', { type: 'number', min: 1, step: 1, value: 1 }),
+      faceMaterial: h('select', {}, ...o.materials.map((m) => h('option', { value: m.key }, m.label))),
+      sideMaterial: h('select', {}, ...o.materials.map((m) => h('option', { value: m.key }, m.label))),
+      painted: h('input', { type: 'checkbox' }),
+      installation: h('input', { type: 'checkbox' }),
+    };
+    if (o.materials.length > 1) f.sideMaterial.selectedIndex = Math.min(4, o.materials.length - 1);
+    const rows = {
+      letters: field(t('letters'), f.letters), heightCm: field(t('heightCm'), f.heightCm),
+      widthCm: field(t('widthCm'), f.widthCm), lbHeightCm: field(t('lbHeightCm'), f.lbHeightCm),
+    };
+    const syncType = () => {
+      const lb = f.type.value === 'lightbox';
+      rows.letters.classList.toggle('hidden', lb); rows.heightCm.classList.toggle('hidden', lb);
+      rows.widthCm.classList.toggle('hidden', !lb); rows.lbHeightCm.classList.toggle('hidden', !lb);
+    };
+    f.type.addEventListener('change', syncType); syncType();
+
+    const input = () => {
+      const lb = f.type.value === 'lightbox';
+      return {
+        type: f.type.value, quantity: num(f.quantity.value) || 1, depthCm: num(f.depthCm.value),
+        faceMaterial: f.faceMaterial.value, sideMaterial: f.sideMaterial.value,
+        painted: f.painted.checked, installation: f.installation.checked,
+        ...(lb ? { widthCm: num(f.widthCm.value), lightboxHeightCm: num(f.lbHeightCm.value) }
+          : { letters: num(f.letters.value), heightCm: num(f.heightCm.value) }),
+      };
+    };
+    const result = h('div', { class: 'card hidden' });
+    const line = (label, value, cls) => h('tr', { class: cls || '' }, h('td', {}, label), h('td', {}, value));
+    const calc = withErr(async () => {
+      if (!o.showEstimate) { result.classList.remove('hidden'); result.replaceChildren(h('p', {}, t('noEstimate'))); return; }
+      const e = await api('POST', '/api/calculator/estimate', input());
+      const rowsOut = [];
+      if (e.breakdown) {
+        for (const b of e.breakdown) rowsOut.push(line(t(b.key), money(b.cents, e.currency)));
+        rowsOut.push(line(t('cost'), money(e.costCents, e.currency), 'total'), line(t('margin'), e.marginPercent + '%'));
+      }
+      rowsOut.push(line(t('excVat'), money(e.sellCents, e.currency), 'total'), line(t('vat'), money(e.vatCents, e.currency)),
+        line(t('incVat'), money(e.totalInclVatCents, e.currency), 'total'));
+      result.classList.remove('hidden');
+      result.replaceChildren(h('table', {}, h('tbody', {}, ...rowsOut)), e.minimumApplied ? h('p', { class: 'muted' }, t('minApplied')) : '');
+    });
+
+    const title = h('input', { maxlength: 150, placeholder: t('quoteTitle') });
+    const request = !isStaff() ? h('div', { class: 'card' }, h('p', { class: 'err', role: 'alert' }),
+      field(t('quoteTitle'), title),
+      h('button', { onclick: withErr(async () => {
+        const q = await api('POST', '/api/quotes', { title: title.value || t(f.type.value), description: '', calc: input() });
+        go('#/quotes/' + q.id);
+      }) }, t('requestWithEstimate'))) : null;
+
+    shell('calculator', h('div', { class: 'card' }, h('h2', {}, t('calculator')),
+      h('form', { onsubmit: calc },
+        field(t('signType'), f.type), rows.letters, rows.heightCm, rows.widthCm, rows.lbHeightCm,
+        field(t('depthCm'), f.depthCm), field(t('quantity'), f.quantity),
+        field(t('faceMaterial'), f.faceMaterial), field(t('sideMaterial'), f.sideMaterial),
+        h('label', { class: 'check' }, f.painted, ' ', t('painted')),
+        h('label', { class: 'check' }, f.installation, ' ', t('installation')),
+        h('p', { class: 'err', role: 'alert' }), h('button', { type: 'submit' }, t('calculate')))),
+    result, request);
+  }
+
+  async function pricingView() {
+    const cfg = await api('GET', '/api/calculator/config');
+    const area = h('textarea', { rows: 28, class: 'code', spellcheck: 'false' });
+    area.value = JSON.stringify(cfg, null, 2);
+    const msg = h('p', { class: 'msg' });
+    shell('pricing', h('div', { class: 'card' }, h('h2', {}, t('pricingSettings')), h('p', { class: 'muted' }, t('settingsHelp')),
+      area, h('p', { class: 'err', role: 'alert' }), msg,
+      h('button', { onclick: withErr(async () => {
+        msg.textContent = '';
+        let body;
+        try { body = JSON.parse(area.value); } catch { throw new Error('Invalid JSON'); }
+        await api('PUT', '/api/calculator/config', body);
+        msg.textContent = t('saved');
+      }) }, t('saveSettings'))));
+  }
+
   // ---------- Router ----------
   const PUBLIC = { login: loginView, register: registerView, forgot: forgotView };
   async function route() {
@@ -252,7 +348,8 @@
       if (!state.user) return (PUBLIC[name] || loginView)();
       if (PUBLIC[name]) return go('#/dashboard');
       const views = { dashboard: dashboardView, quotes: () => (id ? quoteDetailView(id) : quotesView()),
-        orders: () => (id ? orderDetailView(id) : ordersView()), invoices: invoicesView, admin: adminView };
+        orders: () => (id ? orderDetailView(id) : ordersView()), invoices: invoicesView, admin: adminView,
+        calculator: calculatorView, pricing: pricingView };
       await (views[name] || dashboardView)();
     } catch (e) {
       mount(h('div', { class: 'card login' }, h('p', { class: 'err' }, e.message), h('a', { href: '#/dashboard' }, t('back'))));

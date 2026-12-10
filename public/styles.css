@@ -35,5 +35,11 @@ button:disabled { opacity:.5; cursor:not-allowed; }
 .bubble { margin:6px 0; padding:8px 12px; border-radius:10px; background:#eef1f6; max-width:80%; white-space:pre-wrap; overflow-wrap:anywhere; }
 .bubble.staff { background:#dfe9ff; }
 .bubble small { display:block; color:var(--muted); }
+.hidden { display:none; }
+.muted { color:var(--muted); font-size:14px; }
+label.check { display:flex; align-items:center; gap:8px; font-weight:400; }
+label.check input { width:auto; }
+textarea.code { font:13px/1.4 ui-monospace, Consolas, monospace; direction:ltr; text-align:left; }
+tr.total td { font-weight:700; border-top:2px solid var(--line); }
 [dir=rtl] .side a, [dir=rtl] th, [dir=rtl] td { text-align:right; }
 @media (max-width:760px) { .shell { grid-template-columns:1fr; } .side { display:flex; overflow:auto; padding:8px; } .side h1 { display:none; } }

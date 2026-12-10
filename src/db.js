@@ -102,6 +102,16 @@ const MIGRATIONS = [
     created_at TEXT NOT NULL DEFAULT (datetime('now'))
   );
   `,
+  // 2: pricing settings + calculator data on quotes
+  `
+  CREATE TABLE settings (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL,
+    updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+  );
+  ALTER TABLE quotes ADD COLUMN calc_json TEXT;
+  ALTER TABLE quotes ADD COLUMN suggested_price_cents INTEGER;
+  `,
 ];
 
 function migrate(db) {
