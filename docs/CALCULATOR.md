@@ -41,3 +41,19 @@ Selling price = `cost x (1 + margin%)`, never below `minimumOrderCents`; VAT add
 ## API
 
 `GET /api/calculator/options`, `POST /api/calculator/estimate`, `GET|PUT /api/calculator/config` (admin). `POST /api/quotes` accepts an optional `calc` object. Details: `docs/openapi.yaml`.
+
+## Step-by-step wizard and 3D preview
+
+The calculator page is a six-step wizard (Design, Size, Material, Light, Mounting, Quote) with a live summary,
+a 3D preview, automatic draft saving (browser `localStorage`, per user, re-validated against the server's options on load),
+a printable spec sheet and a "Request a quote" button that creates a quote with the calculation attached.
+
+- **3D preview**: `client-src/preview3d.js` (three.js + opentype.js) is bundled by `npm run build:client` into `public/vendor/preview3d.js`.
+  The bundle and fonts are committed, so deployment needs no build step. Rebuild only after editing `client-src/`.
+  It loads lazily, so other pages are unaffected, and it works under the strict CSP (no inline scripts, no CDN).
+- **Fonts** in `public/vendor/fonts/` come from `@fontsource` (Roboto, Roboto Slab, Pacifico). Licence texts and a NOTICE file sit next to them.
+  If you add a font, check its licence first.
+- **Geometry is indicative only**: letters are extruded from the chosen font by height and depth; lightboxes are boxes.
+  The overall size shown is an approximation. Exact outlines from DXF/SVG are a later phase.
+- **New pricing settings**: `lightColors` (with per-module surcharge) and `mountingOptions` (per letter / per lightbox), editable under Pricing settings.
+  All values are placeholders until you enter real prices.

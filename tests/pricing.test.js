@@ -130,3 +130,19 @@ test('quote from calculator stores inputs; suggested price visible to staff only
   const custView = await cust.agent.get(`/api/quotes/${q.body.id}`).expect(200);
   assert.equal(custView.body.suggestedPriceCents, undefined);
 });
+
+test('light colour surcharge and mounting add to the cost; unknown keys are rejected', () => {
+  const base = estimate(letters, DEFAULT_CONFIG);
+  const rgb = estimate({ ...letters, lightColor: 'rgb' }, DEFAULT_CONFIG);
+  assert.ok(rgb.costCents > base.costCents);
+  const pins = estimate({ ...letters, mounting: 'pins' }, DEFAULT_CONFIG);
+  assert.equal(pins.breakdown.find((l) => l.key === 'mounting').cents, 10 * DEFAULT_CONFIG.mountingOptions.pins.perLetterCents);
+  assert.throws(() => estimate({ ...letters, lightColor: 'nope' }, DEFAULT_CONFIG), PricingError);
+  assert.throws(() => estimate({ ...letters, mounting: 'nope' }, DEFAULT_CONFIG), PricingError);
+});
+
+test('estimate returns an approximate overall size', () => {
+  const e = estimate(letters, DEFAULT_CONFIG);
+  assert.equal(e.approx.heightCm, 30);
+  assert.ok(e.approx.widthCm > 0);
+});

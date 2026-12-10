@@ -93,7 +93,13 @@ module.exports = function portalRoutes({ db, cfg, audit }) {
     const c = getPricingConfig();
     res.json({
       types: pricing.TYPES,
-      materials: Object.entries(c.materials).map(([key, m]) => ({ key, label: m.label })),
+      materials: Object.entries(c.materials).map(([key, m]) => ({ key, label: m.label, color: m.color })),
+      lightColors: Object.entries(c.lightColors).map(([key, l]) => ({ key, label: l.label, color: l.color })),
+      mountingOptions: Object.entries(c.mountingOptions).map(([key, m]) => ({ key, label: m.label })),
+      fonts: [
+        { key: 'roboto', label: 'Sans bold' }, { key: 'roboto_light', label: 'Sans light' },
+        { key: 'slab', label: 'Serif (slab)' }, { key: 'script', label: 'Script' },
+      ],
       currency: c.currency, vatPercent: c.vatPercent,
       showEstimate: isStaff(req.user) || c.customersSeeEstimate,
     });
